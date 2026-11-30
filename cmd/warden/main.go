@@ -103,7 +103,7 @@ func run(args []string, stdout, stderr io.Writer, lookupEnv func(string) (string
 	case "http":
 		return runHTTP(rest[1:], *configPath, configPathSet, stdout, stderr, lookupEnv)
 	case "wish":
-		return runWish(rest[1:], stdout, stderr, lookupEnv)
+		return runWish(rest[1:], stdout, stderr, lookupEnv, mode)
 	case "ssh":
 		return runSSH(rest[1:], *configPath, configPathSet, stdout, stderr, lookupEnv)
 	case "db":
@@ -1280,6 +1280,7 @@ Commands:
   ssh <connection> <command>  Run one remote command over SSH
   wish ssh <connection> <command>
                              Run one target command through experimental Wish
+  wish xssh [connection]     Open a target shell or pick a profile through Wish
   db <connection> <sql>       Execute one MySQL/MariaDB statement
   xssh [connection]           Open an interactive SSH shell (picker if omitted)
   cp <source> <destination>   Copy files/directories (SFTP by default)

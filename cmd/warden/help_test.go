@@ -141,10 +141,29 @@ func TestWishSSHHelpDescribesAuthenticationOffline(t *testing.T) {
 		"WARDEN_WISH_ADDR", "~/.ssh/known_hosts", "WARDEN_WISH_CLIENT_KNOWN_HOSTS overrides",
 		"native OpenSSH (ssh on PATH)", "SSH config, and agent if available",
 		"WARDEN_WISH_CLIENT_KEY adds a key file with -i", "other identities remain eligible",
-		"No shell session, PTY, forwarding",
+		"wish ssh uses no shell session or PTY", "Wish listener keys are rejected without prompting",
 	} {
 		if !strings.Contains(stdout.String(), want) {
 			t.Errorf("Wish help missing %q: %s", want, &stdout)
+		}
+	}
+}
+
+func TestWishXSSHHelpDescribesPickerAndTargetTrustOffline(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"wish", "xssh", "--help"}, &stdout, &stderr, func(name string) (string, bool) {
+		t.Fatalf("Wish help looked up %s", name)
+		return "", false
+	})
+	if code != 0 || stderr.Len() != 0 {
+		t.Fatalf("exit=%d stderr=%q", code, &stderr)
+	}
+	for _, want := range []string{
+		"warden wish xssh [connection]", "interactive terminal", "target, not the Hub",
+		"Escape or Ctrl-C", "unknown target or jump host key",
+	} {
+		if !strings.Contains(stdout.String(), want) {
+			t.Errorf("Wish xssh help missing %q: %s", want, &stdout)
 		}
 	}
 }

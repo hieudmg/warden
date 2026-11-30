@@ -16,10 +16,10 @@ import (
 	"warden/internal/wishwire"
 )
 
-func runWish(args []string, stdout, stderr io.Writer, lookupEnv func(string) (string, bool)) int {
-	const usage = "usage: warden wish ssh <connection> <command>"
+func runWish(args []string, stdout, stderr io.Writer, lookupEnv func(string) (string, bool), mode outputMode) int {
+	const usage = "usage: warden wish ssh <connection> <command>\n       warden wish xssh [connection]"
 	if len(args) == 0 || (len(args) == 1 && isHelp(args[0])) ||
-		(len(args) == 2 && args[0] == "ssh" && isHelp(args[1])) {
+		(len(args) == 2 && (args[0] == "ssh" || args[0] == "xssh") && isHelp(args[1])) {
 		fmt.Fprintln(stdout, usage)
 		io.WriteString(stdout, `Experimental: run one quoted command on the named target through Wish.
 The Hub keeps target credentials. Only the target runs the command.
@@ -27,14 +27,43 @@ Requires native OpenSSH (ssh on PATH). Set WARDEN_WISH_ADDR (host:port).
 Pin the verified Wish key for that address in ~/.ssh/known_hosts
 (%USERPROFILE%\.ssh\known_hosts on Windows).
 WARDEN_WISH_CLIENT_KNOWN_HOSTS overrides the default with a single file.
-Unknown or changed host keys are rejected without prompting or writing.
+Unknown or changed Wish listener keys are rejected without prompting or writing.
 OpenSSH uses its usual identities, SSH config, and agent if available.
 WARDEN_WISH_CLIENT_KEY adds a key file with -i; other identities remain eligible.
 Blank or missing override paths are errors. OpenSSH may prompt for a key passphrase.
 Separate stdout, stderr, and the remote exit status are preserved.
-No shell session, PTY, forwarding, or Hub HTTP API access is used.
+wish ssh uses no shell session or PTY. wish xssh requires an interactive terminal
+and opens a shell on the target, not the Hub. Omit the connection to pick
+an active profile; Escape or Ctrl-C exits the picker. On Linux servers only
+wish xssh can approve an unknown target or jump host key. It saves approvals
+in ~/.warden-wish/approved_hosts, not the administrator's known_hosts.
+Neither command forwards your agent or uses the Hub HTTP API.
 `)
 		return 0
+	}
+	if len(args) > 0 && len(args) <= 2 && args[0] == "xssh" {
+		profile := ""
+		if len(args) == 2 {
+			profile = args[1]
+			if strings.TrimSpace(profile) == "" {
+				fmt.Fprintln(stderr, usage)
+				return 2
+			}
+		}
+		if mode != outputModeInteractive || !writerIsTerminal(os.Stdin) || !writerIsTerminal(stdout) {
+			fmt.Fprintln(stderr, "wish xssh: requires an interactive terminal")
+			return 1
+		}
+		request, err := wishwire.EncodeXSSH(profile)
+		if err != nil {
+			fmt.Fprintf(stderr, "wish xssh: %v\n", err)
+			return 2
+		}
+		code, err := runWishOpenSSH(request, os.Stdin, stdout, stderr, lookupEnv)
+		if err != nil {
+			fmt.Fprintf(stderr, "wish xssh: %v\n", err)
+		}
+		return code
 	}
 	if len(args) != 3 || args[0] != "ssh" {
 		fmt.Fprintln(stderr, usage)
@@ -45,14 +74,14 @@ No shell session, PTY, forwarding, or Hub HTTP API access is used.
 		fmt.Fprintf(stderr, "wish ssh: %v\n", err)
 		return 2
 	}
-	code, err := runWishExec(request, stdout, stderr, lookupEnv)
+	code, err := runWishOpenSSH(request, nil, stdout, stderr, lookupEnv)
 	if err != nil {
 		fmt.Fprintf(stderr, "wish ssh: %v\n", err)
 	}
 	return code
 }
 
-func runWishExec(request string, stdout, stderr io.Writer, lookupEnv func(string) (string, bool)) (int, error) {
+func runWishOpenSSH(request string, stdin io.Reader, stdout, stderr io.Writer, lookupEnv func(string) (string, bool)) (int, error) {
 	addr, _ := lookupEnv("WARDEN_WISH_ADDR")
 	addr = strings.TrimSpace(addr)
 	if addr == "" {
@@ -89,8 +118,12 @@ func runWishExec(request string, stdout, stderr io.Writer, lookupEnv func(string
 	// Quote it as one literal filename, independently of OS argument quoting.
 	knownHostsValue := "\"" + strings.NewReplacer(`\`, `\\`, `"`, `\"`, "%", "%%").Replace(knownHostsPath) + "\""
 
-	args := []string{
-		"-T", "-n", "-x", "-a", "-S", "none",
+	ttyArgs := []string{"-T", "-n"}
+	if stdin != nil {
+		ttyArgs = []string{"-tt", "-o", "StdinNull=no"}
+	}
+	args := append(ttyArgs,
+		"-x", "-a", "-S", "none",
 		"-o", "ClearAllForwardings=yes",
 		"-o", "Tunnel=no",
 		"-o", "ProxyCommand=none", // Also takes precedence over ProxyJump.
@@ -108,12 +141,12 @@ func runWishExec(request string, stdout, stderr io.Writer, lookupEnv func(string
 		"-o", "VerifyHostKeyDNS=no",
 		"-o", "GlobalKnownHostsFile=none",
 		"-o", "KnownHostsCommand=none",
-		"-o", "UserKnownHostsFile=" + knownHostsValue,
-		"-o", "HostKeyAlias=" + pinHost,
+		"-o", "UserKnownHostsFile="+knownHostsValue,
+		"-o", "HostKeyAlias="+pinHost,
 		"-o", "PreferredAuthentications=publickey",
 		"-o", "ConnectTimeout=15",
 		"-l", "warden", "-p", port,
-	}
+	)
 	const keyEnv = "WARDEN_WISH_CLIENT_KEY"
 	if path, set := lookupEnv(keyEnv); set {
 		path, err := wishSSHFilePath(path, keyEnv)
@@ -137,7 +170,7 @@ func runWishExec(request string, stdout, stderr io.Writer, lookupEnv func(string
 		return 1, fmt.Errorf("find %s on PATH: %w. Install OpenSSH and make sure %s is on PATH", sshName, err, sshName)
 	}
 	cmd := exec.Command(sshPath, args...)
-	cmd.Stdout, cmd.Stderr = stdout, stderr
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stderr
 	if err := cmd.Run(); err != nil {
 		var exit *exec.ExitError
 		if errors.As(err, &exit) && exit.ExitCode() > 0 {

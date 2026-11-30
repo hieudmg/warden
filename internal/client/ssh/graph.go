@@ -251,7 +251,11 @@ func dialNode(ctx context.Context, node model.SSHNode, dialTCP func(string) (net
 
 	// Bound the handshake on transports with deadline support.
 	if c, ok := raw.(interface{ SetDeadline(time.Time) error }); ok {
-		c.SetDeadline(time.Now().Add(handshakeTimeout))
+		timeout := opts.HandshakeTimeout
+		if timeout <= 0 {
+			timeout = handshakeTimeout
+		}
+		c.SetDeadline(time.Now().Add(timeout))
 	}
 	conn, chans, reqs, err := ssh.NewClientConn(raw, addr, config)
 	stopAgentWatch()

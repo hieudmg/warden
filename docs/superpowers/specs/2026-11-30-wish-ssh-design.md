@@ -1,4 +1,4 @@
-# Experimental Wish SSH: stage 1
+# Experimental Wish SSH
 
 ## Scope
 
@@ -10,6 +10,18 @@ stored route with strict host-key checking and agent use disabled, and streams
 target stdout, stderr and exit status. Wish alone caps the proxy's CONNECT
 status line and headers at 32 KiB; legacy CLI/API flows retain their previous
 behavior.
+
+Starting with v0.34.0, `warden wish xssh [connection]` uses a separate
+versioned exec token. It requires prior PTY negotiation; the parameters
+describe the caller terminal, not a local Hub PTY. A named request opens a
+target shell; a request without a name renders the active-profile picker
+and can open successive target shells. Only interactive requests can confirm
+an unknown outbound target or jump key on Linux, writing to the service
+user's private `~/.warden-wish/approved_hosts` before authentication. Both
+commands check this store separately from the read-only administrator
+`known_hosts`; neither source can bypass a mismatch or revocation. On
+non-Linux servers only manual trust is used. The v1 command request stays
+noninteractive and never enrolls a key.
 
 ## Settings and lifecycle
 
@@ -42,7 +54,8 @@ pre-authentication deadline is fixed at accept time, despite upstream deadline
 resets, and does not apply after signed authentication. SSH disconnect cancels the corresponding target transport, not arbitrary detached
 processes on the target.
 
-Wish v1.4.7 constructs the SSH server, but Warden implements an exec-only
-session channel to reject all other requests, including agent forwarding.
-Wish's newly introduced v1 terminal dependencies need `x/cellbuf` v0.0.15 to
-compile with Warden's existing `x/ansi` version.
+Wish v1.4.7 constructs the SSH server. Warden owns its session channel
+handler and accepts only the encoded exec protocols, and PTY dimensions
+and resize for interactive use. No generic SSH shell, subsystem, environment
+or forwarding handler is registered. The hosted picker renders over the
+SSH channel; native OpenSSH on the caller owns the actual terminal.

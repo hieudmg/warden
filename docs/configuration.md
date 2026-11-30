@@ -115,7 +115,10 @@ See [Security](security.md#trust-boundary).
 At first enable, Warden generates a separate, persistent Wish host key. Its
 private part is encrypted in the database; the UI displays only the public key
 and SHA256 fingerprint. For the upstream hop, provision independently verified
-target and jump keys in the Warden service account's `.ssh/known_hosts`. There
+target and jump keys in the Warden service account's `.ssh/known_hosts`.
+Linux `wish xssh` approvals are stored separately in the service account's
+`~/.warden-wish/approved_hosts` and shared by both Wish commands. Manual
+trust can veto those approvals; Wish never writes the manual file. There
 is no Wish server environment toggle or authorized-keys file. The existing
 managed-data export/import does not transfer Wish settings, keys, or host
 identity.

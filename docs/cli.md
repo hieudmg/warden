@@ -10,6 +10,7 @@ them to the client.
 ```text
 warden [-n|--non-interactive|-i|--interactive] ssh <connection> <command>
 warden wish ssh <connection> <command>
+warden wish xssh [connection]
 warden [-n|--non-interactive|-i|--interactive] db <connection> <sql>
 warden [-n|--non-interactive|-i|--interactive] db <connection>/<database> <sql>
 warden http [--content-type TYPE] METHOD CONNECTION PATH [BODY]
@@ -107,9 +108,10 @@ hostname or IP address, without brackets or a port.
 
 `WARDEN_WISH_ADDR` (host:port, with brackets for IPv6) is the only required
 Warden setting. If you set `WARDEN_WISH_CLIENT_KNOWN_HOSTS` to a path, Warden
-uses only that file. It never uses other sources to accept a host key,
-prompts to trust a key, or writes to `known_hosts`. A missing trust file or
-an unknown or changed key fails closed.
+uses only that file. The caller-to-Wish hop never uses another trust source,
+prompts to trust the Wish listener's key, or writes to the caller's
+`known_hosts`. A missing trust file or an unknown or changed Wish listener
+key fails closed.
 
 OpenSSH uses its usual identities and trusted local SSH config, including
 `HostName` aliases and `IdentityFile` entries. An agent is optional. OpenSSH
@@ -125,18 +127,40 @@ supported.
 export WARDEN_WISH_ADDR=warden.example:2222
 export WARDEN_WISH_CLIENT_KEY="$HOME/.ssh/warden_wish"
 warden wish ssh example "cd ~/Downloads && ls -la"
+warden wish xssh example
+warden wish xssh
 ```
 
-The caller connects as `warden` on the port in `WARDEN_WISH_ADDR`. Warden
-disables proxy/jump routing for this hop, SSH connection sharing, forwarding,
-a PTY, and configured local/remote commands. The command supplied to Warden
-is the only command sent to Wish. Use the exact active profile name and pass
-the whole target command as one quoted argument. There is no stdin relay,
-legacy client JSON lookup, or Hub HTTP API call. Separate stdout, stderr,
-and the target exit status are preserved. Usage errors return 2; Warden
-configuration and startup errors return 1. OpenSSH uses 255 for its own
-connection or authentication errors, indistinguishable from a remote exit
-of 255. Both SSH hops require preverified host keys. See
+The caller connects as `warden` on the port in `WARDEN_WISH_ADDR`. Both
+commands disable proxy/jump routing on this hop, SSH connection sharing,
+forwarding, and configured local/remote commands. Neither command reads the
+legacy client JSON or calls the Hub HTTP API.
+
+- `wish ssh` runs a single command on the named target, without stdin or a PTY.
+  Pass the whole target command as one quoted argument. Stdout, stderr and
+  remote exit status are preserved. Target and jump keys must already be
+  trusted by the service account; this command never prompts or saves a key.
+- `wish xssh` requires a terminal. A name goes directly to that active profile.
+  Without a name, the Hub shows a grouped picker of active profiles. Type to
+  filter by name, host or group and press Enter to connect. When the target
+  shell ends, you return to the picker. Press Esc or Ctrl-C in the picker to
+  exit. Inside the shell, input, control keys and resize go to the target's
+  PTY; OpenSSH's default `~.` escape disconnects from Wish completely.
+  A named session returns the target's exit status. Neither mode starts a
+  shell on the Hub.
+
+On Linux servers, the first time `wish xssh` sees an unknown target or jump
+key, compare the displayed SHA256 fingerprint to a trusted source before
+answering `yes` or typing that fingerprint. The Hub saves the exact pin in
+the service account's `~/.warden-wish/approved_hosts` before authenticating
+to that hop. Both Wish commands read those pins and the administrator's
+`~/.ssh/known_hosts`; Wish never updates the administrator's file. Changed,
+revoked, conflicting, declined, or unstorable keys are not accepted.
+Non-Linux server builds require verified manual pins.
+
+Usage errors return 2; Warden configuration and startup errors return 1.
+OpenSSH uses 255 for its own connection or authentication errors,
+indistinguishable from a remote exit of 255. See
 [Wish settings](configuration.md#wish-listener-settings-experimental) and
 [Security](security.md#wish-ssh-listener-experimental).
 

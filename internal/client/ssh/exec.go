@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"strconv"
+	"time"
 
 	golangssh "golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
@@ -46,6 +47,9 @@ type DialOptions struct {
 	// MaxProxyResponseHeadBytes limits CONNECT status and headers together.
 	// Zero preserves the legacy unbounded response parser.
 	MaxProxyResponseHeadBytes int
+	// HandshakeTimeout allows interactive callers time for host-key
+	// approval. Zero keeps the default handshake deadline.
+	HandshakeTimeout time.Duration
 }
 
 // ExitStatusError reports a remote command that exited nonzero.

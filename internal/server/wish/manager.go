@@ -176,7 +176,7 @@ func (m *Manager) prepareListener(cfg store.WishSettings) (*listener, error) {
 	if cfg.Port == m.httpPort {
 		return nil, fmt.Errorf("%w: Wish cannot use the HTTP server's port", errConflict)
 	}
-	return newListener(addr, cfg, m.execute)
+	return newListener(addr, cfg, m.execute, m.shell)
 }
 
 func (m *Manager) update(ctx context.Context, enabled bool, port int) (settingsView, error) {

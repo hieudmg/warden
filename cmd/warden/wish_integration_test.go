@@ -30,6 +30,7 @@ import (
 
 	"warden/internal/model"
 	"warden/internal/store"
+	"warden/internal/wishwire"
 )
 
 const wishFixturePassword = "fixture-target-secret"
@@ -381,10 +382,32 @@ func TestWishSSHLoopback(t *testing.T) {
 			ln.Close()
 			t.Error("Wish accepted reverse TCP forwarding")
 		}
+		strictRequest, err := wishwire.Encode("example", "fixture")
+		if err != nil {
+			t.Fatal(err)
+		}
 		for name, request := range map[string]func(*ssh.Session) error{
-			"shell":                  (*ssh.Session).Shell,
+			"shell": (*ssh.Session).Shell,
+			"shell after PTY negotiation": func(s *ssh.Session) error {
+				if err := s.RequestPty("xterm", 24, 80, nil); err != nil {
+					t.Fatalf("cannot negotiate test PTY metadata: %v", err)
+				}
+				return s.Shell()
+			},
+			"noninteractive wish ssh after PTY negotiation": func(s *ssh.Session) error {
+				if err := s.RequestPty("xterm", 24, 80, nil); err != nil {
+					t.Fatalf("cannot negotiate test PTY metadata: %v", err)
+				}
+				return s.Start(strictRequest)
+			},
+			"wish xssh without PTY negotiation": func(s *ssh.Session) error {
+				req, err := wishwire.EncodeXSSH("example")
+				if err != nil {
+					t.Fatal(err)
+				}
+				return s.Start(req)
+			},
 			"environment forwarding": func(s *ssh.Session) error { return s.Setenv("TEST", "value") },
-			"pty":                    func(s *ssh.Session) error { return s.RequestPty("xterm", 24, 80, nil) },
 			"agent forwarding": func(s *ssh.Session) error {
 				ok, err := s.SendRequest("auth-agent-req@openssh.com", true, nil)
 				if !ok && err == nil {

@@ -18,9 +18,21 @@ import (
 	"warden/internal/model"
 )
 
+var ErrSelectionAborted = errors.New("selection aborted")
+
 // Select returns a connection only after Tea has stopped rendering and the
 // terminal is restored. Tea never owns the input or changes terminal modes.
-func Select(session terminal.Session, conns []model.SSHConnection) (conn model.SSHConnection, retErr error) {
+func Select(session terminal.Session, conns []model.SSHConnection) (model.SSHConnection, error) {
+	return selectConnection(context.Background(), session, conns, false)
+}
+
+// SelectHosted renders the same picker on a caller-owned SSH terminal,
+// showing only the hosted metadata and without handling Hub process signals.
+func SelectHosted(ctx context.Context, session terminal.Session, conns []model.SSHConnection) (model.SSHConnection, error) {
+	return selectConnection(ctx, session, conns, true)
+}
+
+func selectConnection(parent context.Context, session terminal.Session, conns []model.SSHConnection, hosted bool) (conn model.SSHConnection, retErr error) {
 	if len(conns) == 0 {
 		return conn, errors.New("no ssh connections configured")
 	}
@@ -40,18 +52,23 @@ func Select(session terminal.Session, conns []model.SSHConnection) (conn model.S
 		return conn, fmt.Errorf("terminal is incompatible with the full-screen picker: %w", err)
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
-	out := &pickerOutput{writer: session.Stdout(), cancel: cancel}
+	out := &pickerOutput{writer: session.Stdout(), cancel: cancel, crlf: hosted || runtime.GOOS != "windows"}
+	state := NewState(conns)
+	state.hosted = hosted
 	m := &pickerModel{
-		state: NewState(conns), ctx: ctx, output: out,
+		state: state, ctx: ctx, output: out,
 		input: pickerInput{session: session},
 	}
 	w, h := pickerSize(session)
 	m.resize(w, h)
-	program := tea.NewProgram(m, tea.WithContext(ctx), tea.WithInput(nil), tea.WithOutput(out),
-		tea.WithWindowSize(w, h), tea.WithColorProfile(colorprofile.ANSI),
-	)
+	opts := []tea.ProgramOption{tea.WithContext(ctx), tea.WithInput(nil), tea.WithOutput(out),
+		tea.WithWindowSize(w, h), tea.WithColorProfile(colorprofile.ANSI)}
+	if hosted {
+		opts = append(opts, tea.WithoutSignalHandler())
+	}
+	program := tea.NewProgram(m, opts...)
 	_, err := program.Run()
 	if m.err != nil {
 		return conn, m.err
@@ -63,7 +80,7 @@ func Select(session terminal.Session, conns []model.SSHConnection) (conn model.S
 		return conn, fmt.Errorf("run picker: %w", err)
 	}
 	if !m.confirmed {
-		return conn, errors.New("selection aborted")
+		return conn, ErrSelectionAborted
 	}
 	conn, _ = m.state.Selected()
 	return conn, nil
@@ -75,12 +92,13 @@ type pickerOutput struct {
 	writer io.Writer
 	cancel context.CancelFunc
 	ready  atomic.Bool
+	crlf   bool
 	err    error // Tea serializes writes and completes cleanup before Run returns.
 }
 
 func (o *pickerOutput) Write(p []byte) (int, error) {
 	frame := p
-	if runtime.GOOS != "windows" {
+	if o.crlf {
 		// Tea assumes cooked output (LF to CRLF) when it doesn't own a TTY.
 		frame = bytes.ReplaceAll(p, []byte("\n"), []byte("\r\n"))
 	}
@@ -167,7 +185,7 @@ func (m *pickerModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		for _, key := range keys {
 			switch key.Kind {
 			case KeyCancel:
-				m.err = errors.New("selection aborted")
+				m.err = ErrSelectionAborted
 				return m, tea.Quit
 			case KeyEnter:
 				if _, ok := m.state.Selected(); ok {

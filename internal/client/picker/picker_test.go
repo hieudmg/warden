@@ -19,6 +19,18 @@ import (
 	"warden/internal/model"
 )
 
+func TestHostedPickerEscapesHostMetadata(t *testing.T) {
+	state := NewState([]model.SSHConnection{{
+		Name: "fixture", GroupName: "Operations", Port: 22,
+		Host: "example\x07\u009b\u202e", Note: "private note",
+	}})
+	state.hosted = true
+	view := pickerContent(state, 100, 24)
+	if !strings.Contains(view, `example\a\u009b\u202e`) || strings.Contains(view, "private note") {
+		t.Fatalf("hosted picker did not safely render its limited metadata: %q", view)
+	}
+}
+
 func TestStateFiltersNameHostAndGroupCaseInsensitively(t *testing.T) {
 	conns := []model.SSHConnection{
 		{ID: 1, Name: "web-front", Host: "10.0.0.1"},

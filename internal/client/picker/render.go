@@ -52,6 +52,18 @@ func FormatConnection(c model.SSHConnection) []Field {
 	}
 }
 
+func formatHostedConnection(c model.SSHConnection) []Field {
+	// The host is free-form. Escape controls and invisible Unicode before
+	// they reach the hosted terminal, without changing filtering.
+	host := strconv.QuoteToASCII(orNotSet(c.Host))
+	return []Field{
+		{Label: "Name", Value: c.Name},
+		{Label: "Group", Value: groupValue(c)},
+		{Label: "Host", Value: host[1 : len(host)-1]},
+		{Label: "Port", Value: orNotSetInt(c.Port)},
+	}
+}
+
 // pickerContent keeps the grouped list and selected connection preview in
 // independent Bubbles viewports. Group headings aren't selectable. On a
 // narrow terminal the preview stacks below the list.
@@ -61,7 +73,11 @@ func pickerContent(state State, width, height int) string {
 	}
 
 	columns := width - 1 // Leave the wrapping column unused.
-	lines := []string{cyan + clamp("warden xssh — pick a connection", columns) + reset}
+	title := "warden xssh — pick a connection"
+	if state.hosted {
+		title = "warden wish xssh — pick a connection"
+	}
+	lines := []string{cyan + clamp(title, columns) + reset}
 	if height >= 2 {
 		lines = append(lines, yellow+clamp("Search: "+sanitize(state.query), columns)+reset)
 	}
@@ -121,7 +137,7 @@ func pickerDetail(state State, width, height int) []string {
 	}
 	var lines []string
 	if c, ok := state.Selected(); ok {
-		fields := FormatConnection(c)
+		fields := state.fields(c)
 		// Allow even the final field to be the first row in the pane.
 		lines = make([]string, len(fields)+height-1)
 		for i, f := range fields {
