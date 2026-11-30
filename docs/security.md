@@ -91,12 +91,15 @@ close the target SSH session but cannot guarantee a detached target process has
 stopped. No caller shell, PTY, agent forwarding, TCP forwarding, or subsystem
 is exposed. Existing stored jump routes can still be used to reach the target.
 
-Pin the separate Wish host key in the caller's known_hosts file using the
-public key/fingerprint from a trusted administrator. The Warden service account
-must separately pin the target and any jump keys in its own `~/.ssh/known_hosts`
-(`%USERPROFILE%\.ssh\known_hosts` on Windows). Both hops reject unknown and
-changed keys without prompts. Legacy tools and transport endpoints are unchanged;
-the Wish client never receives a target credential bundle.
+Pin the separate Wish host key in the caller's `~/.ssh/known_hosts`
+(`%USERPROFILE%\.ssh\known_hosts` on Windows) using the public key and
+fingerprint from a trusted administrator. If set,
+`WARDEN_WISH_CLIENT_KNOWN_HOSTS` selects a single file instead, with no
+fallback to the default. The Warden service account must separately pin the
+target and any jump keys in its own platform-standard `known_hosts` file.
+Both hops reject missing trust files and unknown or changed keys without
+prompts or writes to the trust files. Legacy tools and transport endpoints are
+unchanged; the Wish client never receives a target credential bundle.
 
 ## SSH host keys (legacy commands)
 

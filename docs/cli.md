@@ -88,10 +88,17 @@ handle output as untrusted and potentially confidential.
 
 Enable the listener in **Settings → Wish** and enroll the public part of a
 dedicated caller key pair. Get the Wish host public key and fingerprint from
-your trusted administrator. Pin its public key in a known_hosts text file, for
-example with an entry of the form
-`[warden.example]:2222 ssh-ed25519 AAAA...` (for port 22, use only the
+your trusted administrator. Pin the verified key in your `~/.ssh/known_hosts`
+(`%USERPROFILE%\.ssh\known_hosts` on Windows), for example with an entry of the
+form `[warden.example]:2222 ssh-ed25519 AAAA...` (for port 22, use only the
 hostname, without brackets or a port).
+
+`WARDEN_WISH_ADDR` (host:port) is the only required Warden setting. If you set
+`WARDEN_WISH_CLIENT_KNOWN_HOSTS` to a path, Warden uses only that file, not the
+default. A blank or whitespace-only override is an error. If Warden cannot
+locate or read the selected file, or the host key is unknown or has changed,
+the connection fails. Warden never prompts to trust a key or writes to
+`known_hosts`.
 
 When `WARDEN_WISH_CLIENT_KEY` is unset, Warden asks your local OpenSSH agent
 to sign. On Unix, start or reuse an agent with `SSH_AUTH_SOCK` set. On Windows,
@@ -102,9 +109,8 @@ passphrase-protected, enter the passphrase with `ssh-add`, not Warden.
 
 ```bash
 ssh-add "$HOME/.ssh/warden_wish"
-unset WARDEN_WISH_CLIENT_KEY
+unset WARDEN_WISH_CLIENT_KEY WARDEN_WISH_CLIENT_KNOWN_HOSTS
 export WARDEN_WISH_ADDR=warden.example:2222
-export WARDEN_WISH_CLIENT_KNOWN_HOSTS="$HOME/.ssh/warden_wish_known_hosts"
 warden wish ssh example "cd ~/Downloads && ls -la"
 ```
 
