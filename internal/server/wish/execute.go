@@ -36,6 +36,30 @@ func reportBundleError(stderr io.Writer, command string, err error) {
 	}
 }
 
+func strictHostVerifier(ctx context.Context, setupTimeout time.Duration, verify func(context.Context, string, net.Addr, ssh.PublicKey) error) (context.Context, ssh.HostKeyCallback, func(bool)) {
+	dialCtx, cancel := context.WithTimeout(ctx, setupTimeout)
+	var connected atomic.Bool
+	callback := func(host string, remote net.Addr, key ssh.PublicKey) error {
+		if connected.Load() {
+			return verify(ctx, host, remote, key)
+		}
+		err := verify(dialCtx, host, remote, key)
+		// A rekey may already be reading trust when successful setup
+		// cancels dialCtx. Retry from current trust for the live session,
+		// not on caller cancellation or a real setup deadline.
+		if errors.Is(err, context.Canceled) && dialCtx.Err() == context.Canceled &&
+			connected.Load() && ctx.Err() == nil {
+			return verify(ctx, host, remote, key)
+		}
+		return err
+	}
+	finish := func(success bool) {
+		connected.Store(success)
+		cancel()
+	}
+	return dialCtx, callback, finish
+}
+
 func (m *Manager) execute(ctx context.Context, profile, command string, stdout, stderr io.Writer) int {
 	bundle, err := m.activeBundle(ctx, profile)
 	if err != nil {
@@ -43,19 +67,11 @@ func (m *Manager) execute(ctx context.Context, profile, command string, stdout, 
 		return 1
 	}
 	trust := newHostTrust(clientssh.DefaultKnownHostsPath())
-	dialCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	var connected atomic.Bool
+	dialCtx, verify, finish := strictHostVerifier(ctx, 15*time.Second, trust.verify)
 	graph, err := clientssh.DialGraph(dialCtx, bundle, clientssh.DialOptions{
-		HostKeyCallback: func(host string, remote net.Addr, key ssh.PublicKey) error {
-			if connected.Load() {
-				return trust.verify(ctx, host, remote, key)
-			}
-			return trust.verify(dialCtx, host, remote, key)
-		},
-		DisableAgent: true, MaxProxyResponseHeadBytes: 32 * 1024,
+		HostKeyCallback: verify, DisableAgent: true, MaxProxyResponseHeadBytes: 32 * 1024,
 	})
-	connected.Store(err == nil)
-	cancel()
+	finish(err == nil)
 	if err != nil {
 		fmt.Fprintln(stderr, "wish ssh: could not connect to target (check routing, credentials and host trust)")
 		return 1

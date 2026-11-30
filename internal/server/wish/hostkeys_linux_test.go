@@ -113,7 +113,10 @@ func TestWishApprovedPinsStrictReadRejectsUnusableReplacement(t *testing.T) {
 						if kind == "malformed" {
 							data, mode = "malformed\n", 0600
 						}
-						if err := os.WriteFile(replacement, []byte(data), mode); err != nil {
+						if err := os.WriteFile(replacement, []byte(data), 0600); err != nil {
+							t.Fatal(err)
+						}
+						if err := os.Chmod(replacement, mode); err != nil {
 							t.Fatal(err)
 						}
 						if err := os.Rename(replacement, path); err != nil {
