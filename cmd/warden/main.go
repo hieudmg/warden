@@ -1283,6 +1283,10 @@ Commands:
   wish ssh <connection> <command>
                              Run one target command through experimental Wish
   wish xssh [connection]     Open a target shell or pick a profile through Wish
+  wish db <profile>[/database] "SQL"
+                             Execute SQL using Hub-held credentials through Wish
+  wish http [--content-type TYPE] METHOD CONNECTION PATH [BODY]
+                             Send a request using a saved HTTP profile through Wish
   db <connection> <sql>       Execute one MySQL/MariaDB statement
   xssh [connection]           Open an interactive SSH shell (picker if omitted)
   cp <source> <destination>   Copy files/directories (SFTP by default)

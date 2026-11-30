@@ -53,7 +53,8 @@ export function WishSettings() {
       <div>
         <h2 id="wish-heading" className="text-lg font-semibold">Wish</h2>
         <p className="text-sm text-muted-foreground">
-          Experimental SSH endpoint for <code>warden wish ssh</code>. Every enrolled key can run commands on every active SSH profile.
+          Experimental SSH endpoint for hosted SSH, database, and HTTP commands.
+          Every enrolled key can use all active profiles, including database and HTTP writes allowed by their saved credentials.
         </p>
       </div>
       {error && !revoke && <p role="alert" className="text-sm text-destructive">{error}</p>}

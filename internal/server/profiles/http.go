@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"strconv"
@@ -169,32 +170,85 @@ func (h *Handler) proxyHTTP(w http.ResponseWriter, r *http.Request) {
 		writeDecodeError(w, errPayloadTooLarge)
 		return
 	}
-	if err := model.ValidateHTTPProxyRequest(req); err != nil {
-		server.WriteError(w, http.StatusBadRequest, server.ErrInvalidRequest, err.Error())
+	out, err := executeHTTP(ctx, req, func() (model.HTTPProfile, error) {
+		p, err := h.store.GetHTTP(ctx, id)
+		// Keep the requested ID for failure audit records.
+		p.ID = id
+		return p, err
+	}, func(id int64, result string, err error, fields map[string]any) {
+		h.record(r, "http_connection.request", "http_connection", strconv.FormatInt(id, 10), result, err, fields)
+	})
+	if err != nil {
+		var failure proxyFailure
+		switch {
+		case !errors.As(err, &failure):
+			server.WriteError(w, http.StatusInternalServerError, server.ErrInternal, "internal server error")
+		case failure.storeErr != nil:
+			writeStoreError(w, failure.storeErr)
+		default:
+			server.WriteError(w, failure.status, failure.code, failure.message)
+		}
 		return
 	}
-	p, err := h.store.GetHTTP(ctx, id)
+	server.WriteJSON(w, http.StatusOK, out)
+}
+
+// RequestHTTPByName executes a Wish request using the same one-shot policy
+// as the web route, without exposing HTTP profile credentials to the caller.
+func (h *Handler) RequestHTTPByName(ctx context.Context, name, source string, req model.HTTPProxyRequest) (model.HTTPProxyResponse, error) {
+	return executeHTTP(ctx, req, func() (model.HTTPProfile, error) {
+		return h.store.GetActiveHTTPByName(ctx, name)
+	}, func(id int64, result string, err error, fields map[string]any) {
+		// A revoked or disconnected caller can still have reached upstream.
+		auditCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		defer cancel()
+		if err := h.audit.Record(auditCtx, "http_connection.request", "http_connection", strconv.FormatInt(id, 10), source, result, err, fields); err != nil {
+			slog.Warn("Wish HTTP audit write failed")
+		}
+	})
+}
+
+type proxyAudit func(id int64, result string, err error, fields map[string]any)
+
+type proxyFailure struct {
+	status        int
+	code, message string
+	storeErr      error
+}
+
+func (e proxyFailure) Error() string { return e.message }
+
+func executeHTTP(ctx context.Context, req model.HTTPProxyRequest, load func() (model.HTTPProfile, error), record proxyAudit) (model.HTTPProxyResponse, error) {
+	if len(req.Body) > model.HTTPMaxRequestBytes {
+		return model.HTTPProxyResponse{}, proxyFailure{http.StatusRequestEntityTooLarge, server.ErrPayloadTooLarge, errPayloadTooLarge.Error(), nil}
+	}
+	if err := model.ValidateHTTPProxyRequest(req); err != nil {
+		return model.HTTPProxyResponse{}, proxyFailure{http.StatusBadRequest, server.ErrInvalidRequest, err.Error(), nil}
+	}
+	p, err := load()
 	if err == nil && p.Archived {
 		err = store.ErrNotFound
 	}
 	if err != nil {
-		h.httpStoreError(w, r, "request", id, err)
-		return
+		message := "could not resolve HTTP connection"
+		if errors.Is(err, store.ErrNotFound) {
+			message = "connection not found"
+		}
+		record(p.ID, "failure", errors.New(message), nil)
+		return model.HTTPProxyResponse{}, proxyFailure{message: message, storeErr: err}
 	}
 	// Revalidate at the execution boundary as imported/external rows must not
 	// permit origin overrides. The credential modes are deliberately exclusive.
 	if err := model.ValidateHTTPOrigin(p.Origin); err != nil {
-		h.httpStoreError(w, r, "request", id, errors.New("invalid stored origin"))
-		return
+		record(p.ID, "failure", errors.New("invalid stored origin"), nil)
+		return model.HTTPProxyResponse{}, proxyFailure{http.StatusInternalServerError, server.ErrInternal, "internal server error", nil}
 	}
 	if (p.AuthType == "basic" && (len(p.Username) == 0 || len(p.Password) == 0)) || ((p.AuthType == "bearer" || p.AuthType == "x_api_key") && len(p.Credential) == 0) {
-		server.WriteError(w, http.StatusBadRequest, server.ErrValidation, "HTTP profile credentials are incomplete")
-		return
+		return model.HTTPProxyResponse{}, proxyFailure{http.StatusBadRequest, server.ErrValidation, "HTTP profile credentials are incomplete", nil}
 	}
 	up, err := http.NewRequestWithContext(ctx, req.Method, p.Origin+req.Path, bytes.NewReader(req.Body))
 	if err != nil {
-		server.WriteError(w, http.StatusBadRequest, server.ErrInvalidRequest, "invalid upstream request")
-		return
+		return model.HTTPProxyResponse{}, proxyFailure{http.StatusBadRequest, server.ErrInvalidRequest, "invalid upstream request", nil}
 	}
 	if req.ContentType != "" {
 		up.Header.Set("Content-Type", req.ContentType)
@@ -209,8 +263,7 @@ func (h *Handler) proxyHTTP(w http.ResponseWriter, r *http.Request) {
 	case "basic":
 		up.SetBasicAuth(string(p.Username), string(p.Password))
 	default:
-		server.WriteError(w, http.StatusBadRequest, server.ErrValidation, "invalid HTTP profile authentication")
-		return
+		return model.HTTPProxyResponse{}, proxyFailure{http.StatusBadRequest, server.ErrValidation, "invalid HTTP profile authentication", nil}
 	}
 	// A fresh transport, no Jar, no ambient proxy, and no reusable connections
 	// prevent state or credentials crossing operations. TLS verification stays on.
@@ -227,26 +280,24 @@ func (h *Handler) proxyHTTP(w http.ResponseWriter, r *http.Request) {
 	client := &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, err := client.Do(up)
 	if err != nil {
-		h.proxyError(w, r, id, ctx)
-		return
+		return model.HTTPProxyResponse{}, upstreamFailure(ctx, p.ID, record)
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, model.HTTPMaxResponseBytes+1))
 	if err != nil || ctx.Err() != nil || len(body) > model.HTTPMaxResponseBytes {
-		h.proxyError(w, r, id, ctx)
-		return
+		return model.HTTPProxyResponse{}, upstreamFailure(ctx, p.ID, record)
 	}
-	h.record(r, "http_connection.request", "http_connection", strconv.FormatInt(id, 10), "success", nil, map[string]any{"status_code": resp.StatusCode})
-	server.WriteJSON(w, http.StatusOK, model.HTTPProxyResponse{StatusCode: resp.StatusCode, Body: body})
+	record(p.ID, "success", nil, map[string]any{"status_code": resp.StatusCode})
+	return model.HTTPProxyResponse{StatusCode: resp.StatusCode, Body: body}, nil
 }
 
-func (h *Handler) proxyError(w http.ResponseWriter, r *http.Request, id int64, ctx context.Context) {
+func upstreamFailure(ctx context.Context, id int64, record proxyAudit) error {
 	status := http.StatusBadGateway
 	message := "upstream request failed"
 	if ctx.Err() != nil {
 		status = http.StatusGatewayTimeout
 		message = "upstream request canceled or timed out"
 	}
-	h.record(r, "http_connection.request", "http_connection", strconv.FormatInt(id, 10), "failure", errors.New(message), nil)
-	server.WriteError(w, status, server.ErrInternal, message)
+	record(id, "failure", errors.New(message), nil)
+	return proxyFailure{status, server.ErrInternal, message, nil}
 }

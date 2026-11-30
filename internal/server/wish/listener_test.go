@@ -18,7 +18,7 @@ import (
 func TestListenerClosesStalledSSHHandshake(t *testing.T) {
 	_, host := wishTestSigner(t)
 	l, err := newListener("127.0.0.1:0", store.WishSettings{HostKey: host},
-		func(context.Context, string, string, io.Writer, io.Writer) int { return 1 }, nil)
+		func(context.Context, string, string, io.Writer, io.Writer) int { return 1 }, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +59,7 @@ func TestListenerAuthDeadlineDoesNotInterruptAuthenticatedCommand(t *testing.T) 
 		}
 		_, _ = io.WriteString(stdout, "after handshake deadline")
 		return 0
-	}, nil)
+	}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -235,7 +235,7 @@ func testShellListener(t *testing.T, shell shellFunc) (*listener, *ssh.Client, s
 	caller, _ := wishTestSigner(t)
 	l, err := newListener("127.0.0.1:0", store.WishSettings{
 		HostKey: pem, Keys: []store.WishCallerKey{{Fingerprint: ssh.FingerprintSHA256(caller.PublicKey())}},
-	}, nil, shell)
+	}, nil, shell, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

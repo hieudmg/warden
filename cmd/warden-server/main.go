@@ -250,6 +250,8 @@ func printServeUsage(w io.Writer) {
   warden-server serve [--config path]
 
 When enabled, Wish uses the HTTP bind host on a separate TCP port.
+Every enrolled Wish key can use all active SSH, database and HTTP
+profiles, including writes allowed by their saved credentials.
 You are responsible for firewalling both listeners. Authenticate web
 administrators at a reverse proxy and block direct HTTP access to Warden.
 `)

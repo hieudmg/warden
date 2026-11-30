@@ -18,7 +18,9 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	clientdb "warden/internal/client/db"
 	"warden/internal/model"
+	"warden/internal/server/audit"
 	"warden/internal/server/profiles"
 	"warden/internal/store"
 )
@@ -45,6 +47,10 @@ type settingsView struct {
 type Manager struct {
 	store            *store.Store
 	resolveSSHBundle func(context.Context, int64) (model.SSHBundle, error)
+	profiles         *profiles.Handler
+	resolver         *profiles.Resolver
+	streamDBQuery    func(context.Context, model.DBBundle, string, *clientdb.HostedRoute, func([]string) error) error
+	dataSlots        chan struct{}
 	host             string
 	httpPort         int
 
@@ -61,7 +67,12 @@ type Manager struct {
 func NewManager(ctx context.Context, s *store.Store, httpAddr string) *Manager {
 	host, httpPort, _ := net.SplitHostPort(httpAddr)
 	port, _ := strconv.Atoi(httpPort)
-	m := &Manager{store: s, resolveSSHBundle: profiles.NewResolver(s).ResolveSSHBundle, host: host, httpPort: port}
+	resolver := profiles.NewResolver(s)
+	m := &Manager{
+		store: s, resolveSSHBundle: resolver.ResolveSSHBundle, resolver: resolver, host: host, httpPort: port,
+		profiles: profiles.New(s, audit.New(s)), streamDBQuery: clientdb.StreamHostedQuery,
+		dataSlots: make(chan struct{}, maxWishDataOperations),
+	}
 	authority, err := s.AcquireWishAuthority(ctx)
 	if err != nil {
 		reason := "cannot secure exclusive ownership of the Wish database"
@@ -176,7 +187,7 @@ func (m *Manager) prepareListener(cfg store.WishSettings) (*listener, error) {
 	if cfg.Port == m.httpPort {
 		return nil, fmt.Errorf("%w: Wish cannot use the HTTP server's port", errConflict)
 	}
-	return newListener(addr, cfg, m.execute, m.shell)
+	return newListener(addr, cfg, m.execute, m.shell, m.serveData)
 }
 
 func (m *Manager) update(ctx context.Context, enabled bool, port int) (settingsView, error) {

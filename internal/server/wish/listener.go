@@ -63,7 +63,7 @@ type listener struct {
 
 type executeFunc func(context.Context, string, string, io.Writer, io.Writer) int
 
-func newListener(addr string, cfg store.WishSettings, execute executeFunc, shell shellFunc) (*listener, error) {
+func newListener(addr string, cfg store.WishSettings, execute executeFunc, shell shellFunc, data dataFunc) (*listener, error) {
 	l := &listener{authTimeout: wishAuthTimeout, keys: make(map[string]bool), conns: make(map[*callerConn]struct{})}
 	for _, key := range cfg.Keys {
 		l.keys[key.Fingerprint] = true
@@ -114,7 +114,7 @@ func newListener(addr string, cfg store.WishSettings, execute executeFunc, shell
 	// Only our encoded exec requests can start work; no forwarding handlers.
 	srv.ChannelHandlers = map[string]charmssh.ChannelHandler{
 		"session": func(_ *charmssh.Server, _ *ssh.ServerConn, ch ssh.NewChannel, ctx charmssh.Context) {
-			serveSession(ctx.Value(connContextKey{}).(*callerConn), ch, execute, shell)
+			serveSession(ctx.Value(connContextKey{}).(*callerConn), ch, execute, shell, data)
 		},
 	}
 	srv.RequestHandlers = map[string]charmssh.RequestHandler{}
@@ -194,7 +194,7 @@ func (l *listener) revoke(fp string) {
 	}
 }
 
-func serveSession(conn *callerConn, request ssh.NewChannel, execute executeFunc, shell shellFunc) {
+func serveSession(conn *callerConn, request ssh.NewChannel, execute executeFunc, shell shellFunc, data dataFunc) {
 	connCtx := conn.ctx
 	if connCtx.Err() != nil || len(request.ExtraData()) != 0 {
 		_ = request.Reject(ssh.Prohibited, "invalid Wish session")
@@ -225,7 +225,8 @@ func serveSession(conn *callerConn, request ssh.NewChannel, execute executeFunc,
 			profile, command, err := wishwire.Decode(payload.Command)
 			shellProfile, shellErr := wishwire.DecodeXSSH(payload.Command)
 			interactive := pty != nil && shellErr == nil
-			if !(interactive || pty == nil && err == nil) {
+			framed := pty == nil && data != nil && isDataCommand(payload.Command)
+			if !(interactive || framed || pty == nil && err == nil && execute != nil) {
 				_ = req.Reply(false, nil)
 				return
 			}
@@ -248,6 +249,13 @@ func serveSession(conn *callerConn, request ssh.NewChannel, execute executeFunc,
 			var status int
 			if interactive {
 				status = shell(ctx, shellProfile, terminal)
+			} else if framed {
+				status = data(ctx, conn, payload.Command, ch)
+				stop := time.AfterFunc(wishDataIOTimeout, func() { _ = conn.Close() })
+				defer func() {
+					_ = ch.Close()
+					stop.Stop()
+				}()
 			} else {
 				status = execute(ctx, profile, command, ch, ch.Stderr())
 			}

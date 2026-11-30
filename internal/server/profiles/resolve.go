@@ -146,6 +146,19 @@ func (r *Resolver) ResolveDBBundle(ctx context.Context, id int64, databaseName .
 	if err != nil {
 		return model.DBBundle{}, err
 	}
+	return r.resolveDBProfile(ctx, db, selector)
+}
+
+// ResolveDBBundleByName resolves a Wish request against the exact active name.
+func (r *Resolver) ResolveDBBundleByName(ctx context.Context, name, selector string) (model.DBBundle, error) {
+	db, err := r.store.GetActiveDBByName(ctx, name)
+	if err != nil {
+		return model.DBBundle{}, err
+	}
+	return r.resolveDBProfile(ctx, db, selector)
+}
+
+func (r *Resolver) resolveDBProfile(ctx context.Context, db model.DBProfile, selector string) (model.DBBundle, error) {
 	if db.Archived {
 		return model.DBBundle{}, store.ErrNotFound
 	}

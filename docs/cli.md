@@ -11,6 +11,8 @@ them to the client.
 warden [-n|--non-interactive|-i|--interactive] ssh <connection> <command>
 warden wish ssh <connection> <command>
 warden wish xssh [connection]
+warden [-n|-i] wish db <profile>[/database] "SQL"
+warden wish http [--content-type TYPE] METHOD CONNECTION PATH [BODY]
 warden [-n|--non-interactive|-i|--interactive] db <connection> <sql>
 warden [-n|--non-interactive|-i|--interactive] db <connection>/<database> <sql>
 warden http [--content-type TYPE] METHOD CONNECTION PATH [BODY]
@@ -91,7 +93,7 @@ The caller needs a current native OpenSSH client (`ssh` on `PATH`, or
 `ssh.exe` on Windows). There is no bundled fallback. On Windows, install or
 update **OpenSSH Client** if it is missing or rejects an SSH option as unknown.
 Windows also limits the size of the process command line, so requests near
-Wish's 32 KiB encoded limit can fail to launch there.
+the 32 KiB encoded limit of `wish ssh` can fail to launch there.
 
 Wish's command-line `IgnoreUnknown=GSSAPIKeyExchange` guard can supersede
 your SSH config's `IgnoreUnknown` list. If your OpenSSH build does not recognize
@@ -106,7 +108,7 @@ For example, use `[warden.example]:2222 ssh-ed25519 AAAA...`, or
 `[2001:db8::1]:2222 ssh-ed25519 AAAA...` for IPv6. At port 22, use only the
 hostname or IP address, without brackets or a port.
 
-Both commands need the **Wish server's** `host:port`, not the target
+All Wish commands need the **Wish server's** `host:port`, not the target
 connection's address or the Hub web URL. Use the port in **Settings → Wish**
 and put brackets around IPv6 literals. Example `client.json`:
 
@@ -142,11 +144,14 @@ export WARDEN_WISH_CLIENT_KEY="$HOME/.ssh/warden_wish"
 warden wish ssh example "cd ~/Downloads && ls -la"
 warden wish xssh example
 warden wish xssh
+warden -n wish db app/audit 'SELECT id FROM events'
+warden wish http GET service '/v1/items?limit=10'
+warden wish http POST service /v1/items < request.json
 ```
 
-The caller connects as `warden` on the selected Wish port. Both commands
+The caller connects as `warden` on the selected Wish port. All Wish commands
 disable proxy/jump routing on this hop, SSH connection sharing, forwarding,
-and configured local/remote commands. Neither command calls the Hub HTTP API.
+and configured local/remote commands. None calls the Hub HTTP API.
 
 - `wish ssh` runs a single command on the named target, without stdin or a PTY.
   Pass the whole target command as one quoted argument. Stdout, stderr and
@@ -160,12 +165,40 @@ and configured local/remote commands. Neither command calls the Hub HTTP API.
   PTY; OpenSSH's default `~.` escape disconnects from Wish completely.
   A named session returns the target's exit status. Neither mode starts a
   shell on the Hub.
+- `wish db` runs one MySQL/MariaDB statement using a saved active profile and its
+  default database, or the named database after `/`. It uses the same table,
+  TSV (`-n`), and `Query OK` presentation as `warden db`. The Hub connects
+  directly or uses the profile's configured SSH tunnel. It does not retry
+  statements or impose a query deadline. MySQL connection setup has a
+  15-second timeout. Disconnecting ends the connection
+  without promising that the database rolled back. SQL is limited to 1 MiB
+  on the SSH wire (the local OS may impose a smaller argument limit). To
+  bound Hub memory, each hosted result row and result metadata must fit
+  within a 16 MiB receive budget, with at most 4,096 columns. A statement
+  that returns more than 1,024 result sets (including hidden and status-only
+  results) fails with exit 1; the SQL may already have taken effect and is
+  not replayed. There is no total row-count limit. The client collects rows
+  locally for legacy formatting.
+- `wish http` uses a saved active profile, accepts the same methods and
+  origin-relative paths as `warden http`, and never follows redirects.
+  A literal BODY wins, including `''` or `-`. Otherwise piped or redirected
+  input is read as bytes; an empty stream is no body, and terminal input is
+  never read. A supplied body defaults to `application/json` unless
+  `--content-type` is set. Use stdin for bodies too large for local argv.
+  Limits are 1 MiB in, 2 MiB out, and 15 seconds for the Hub operation. The
+  upstream response bytes go unchanged to stdout, including on non-2xx;
+  non-2xx prints the status on stderr and exits 1.
+
+`wish db` and `wish http` need Warden 0.36.0 or later on client and Hub.
+They use a non-PTY SSH channel and never start a shell. **An enrolled key
+can read or write through every active saved database or HTTP profile,
+subject only to that profile's permissions.** Legacy commands are unchanged.
 
 On Linux servers, the first time `wish xssh` sees an unknown target or jump
 key, compare the displayed SHA256 fingerprint to a trusted source before
 answering `yes` or typing that fingerprint. The Hub saves the exact pin in
 the service account's `~/.warden-wish/approved_hosts` before authenticating
-to that hop. Both Wish commands read those pins and the administrator's
+to that hop. Wish SSH commands and `wish db` tunnels read those pins and the administrator's
 `~/.ssh/known_hosts`; Wish never updates the administrator's file. Changed,
 revoked, conflicting, declined, or unstorable keys are not accepted.
 Non-Linux server builds require verified manual pins.

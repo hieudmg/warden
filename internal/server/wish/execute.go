@@ -60,18 +60,23 @@ func strictHostVerifier(ctx context.Context, setupTimeout time.Duration, verify 
 	return dialCtx, callback, finish
 }
 
-func (m *Manager) execute(ctx context.Context, profile, command string, stdout, stderr io.Writer) int {
-	bundle, err := m.activeBundle(ctx, profile)
-	if err != nil {
-		reportBundleError(stderr, "wish ssh", err)
-		return 1
-	}
+func dialStrictGraph(ctx context.Context, bundle model.SSHBundle) (*clientssh.Graph, error) {
 	trust := newHostTrust(clientssh.DefaultKnownHostsPath())
 	dialCtx, verify, finish := strictHostVerifier(ctx, 15*time.Second, trust.verify)
 	graph, err := clientssh.DialGraph(dialCtx, bundle, clientssh.DialOptions{
 		HostKeyCallback: verify, DisableAgent: true, MaxProxyResponseHeadBytes: 32 * 1024,
 	})
 	finish(err == nil)
+	return graph, err
+}
+
+func (m *Manager) execute(ctx context.Context, profile, command string, stdout, stderr io.Writer) int {
+	bundle, err := m.activeBundle(ctx, profile)
+	if err != nil {
+		reportBundleError(stderr, "wish ssh", err)
+		return 1
+	}
+	graph, err := dialStrictGraph(ctx, bundle)
 	if err != nil {
 		fmt.Fprintln(stderr, "wish ssh: could not connect to target (check routing, credentials and host trust)")
 		return 1

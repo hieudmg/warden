@@ -61,9 +61,11 @@ type HTTPConnectionRequest struct {
 }
 
 const (
-	HTTPMaxRequestBytes  = 1 << 20
-	HTTPMaxResponseBytes = 2 << 20
-	HTTPOperationTimeout = 15 * time.Second
+	HTTPMaxRequestBytes     = 1 << 20
+	HTTPMaxResponseBytes    = 2 << 20
+	HTTPMaxPathBytes        = 8192
+	HTTPMaxContentTypeBytes = 256
+	HTTPOperationTimeout    = 15 * time.Second
 )
 
 // HTTPProxyRequest contains no caller-selected headers or host. []byte bodies
@@ -106,7 +108,7 @@ func ValidateHTTPProxyRequest(req HTTPProxyRequest) error {
 	default:
 		return errors.New("method must be GET, HEAD, POST, PUT, PATCH, DELETE or OPTIONS")
 	}
-	if len(req.Path) > 8192 || !strings.HasPrefix(req.Path, "/") || strings.HasPrefix(req.Path, "//") || strings.ContainsAny(req.Path, "#\\") {
+	if len(req.Path) > HTTPMaxPathBytes || !strings.HasPrefix(req.Path, "/") || strings.HasPrefix(req.Path, "//") || strings.ContainsAny(req.Path, "#\\") {
 		return errors.New("path must be origin-relative without fragments")
 	}
 	for _, c := range req.Path {
@@ -118,7 +120,7 @@ func ValidateHTTPProxyRequest(req HTTPProxyRequest) error {
 	if err != nil || u.IsAbs() || u.Host != "" || u.User != nil {
 		return errors.New("invalid origin-relative path")
 	}
-	if len(req.ContentType) > 256 || strings.ContainsAny(req.ContentType, "\r\n\x00") {
+	if len(req.ContentType) > HTTPMaxContentTypeBytes || strings.ContainsAny(req.ContentType, "\r\n\x00") {
 		return errors.New("invalid content_type")
 	}
 	if req.ContentType != "" {
