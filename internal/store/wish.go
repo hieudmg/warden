@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+
+	"warden/internal/model"
 )
 
 // WishCallerKey stores a dedicated caller public key. It is not a target
@@ -75,4 +77,26 @@ func (s *Store) ActiveSSHIDByName(ctx context.Context, name string) (int64, erro
 		return 0, ErrNotFound
 	}
 	return id, err
+}
+
+// ListWishSSHChoices reads only fields the hosted picker displays. In
+// particular it never decrypts credentials or selects free-form notes.
+func (s *Store) ListWishSSHChoices(ctx context.Context) ([]model.SSHConnection, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT s.name, s.host, s.port, COALESCE(g.name, '')
+		FROM ssh_connections s LEFT JOIN groups g ON g.id = s.group_id
+		WHERE s.archived = 0`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var choices []model.SSHConnection
+	for rows.Next() {
+		var choice model.SSHConnection
+		if err := rows.Scan(&choice.Name, &choice.Host, &choice.Port, &choice.GroupName); err != nil {
+			return nil, err
+		}
+		choices = append(choices, choice)
+	}
+	return choices, rows.Err()
 }

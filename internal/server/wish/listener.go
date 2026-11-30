@@ -63,7 +63,7 @@ type listener struct {
 
 type executeFunc func(context.Context, string, string, io.Writer, io.Writer) int
 
-func newListener(addr string, cfg store.WishSettings, execute executeFunc) (*listener, error) {
+func newListener(addr string, cfg store.WishSettings, execute executeFunc, shell shellFunc) (*listener, error) {
 	l := &listener{authTimeout: wishAuthTimeout, keys: make(map[string]bool), conns: make(map[*callerConn]struct{})}
 	for _, key := range cfg.Keys {
 		l.keys[key.Fingerprint] = true
@@ -111,10 +111,10 @@ func newListener(addr string, cfg store.WishSettings, execute executeFunc) (*lis
 		}
 	}
 	// The stock session handler accepts requests for env and agent forwarding.
-	// Install an exec-only channel handler and no forwarding request handlers.
+	// Only our encoded exec requests can start work; no forwarding handlers.
 	srv.ChannelHandlers = map[string]charmssh.ChannelHandler{
 		"session": func(_ *charmssh.Server, _ *ssh.ServerConn, ch ssh.NewChannel, ctx charmssh.Context) {
-			serveExec(ctx.Value(connContextKey{}).(*callerConn).ctx, ch, execute)
+			serveSession(ctx.Value(connContextKey{}).(*callerConn), ch, execute, shell)
 		},
 	}
 	srv.RequestHandlers = map[string]charmssh.RequestHandler{}
@@ -194,7 +194,8 @@ func (l *listener) revoke(fp string) {
 	}
 }
 
-func serveExec(connCtx context.Context, request ssh.NewChannel, execute executeFunc) {
+func serveSession(conn *callerConn, request ssh.NewChannel, execute executeFunc, shell shellFunc) {
+	connCtx := conn.ctx
 	if connCtx.Err() != nil || len(request.ExtraData()) != 0 {
 		_ = request.Reject(ssh.Prohibited, "invalid Wish session")
 		return
@@ -204,30 +205,56 @@ func serveExec(connCtx context.Context, request ssh.NewChannel, execute executeF
 		return
 	}
 	defer ch.Close()
+	var pty *terminalPTY
 	for req := range reqs {
-		var payload struct{ Command string }
-		if req.Type != "exec" || ssh.Unmarshal(req.Payload, &payload) != nil {
-			_ = req.Reply(false, nil)
-			continue
-		}
-		profile, command, err := wishwire.Decode(payload.Command)
-		if err != nil || connCtx.Err() != nil {
-			_ = req.Reply(false, nil)
-			return
-		}
-		if req.Reply(true, nil) != nil {
-			return
-		}
-		ctx, cancel := context.WithCancel(connCtx)
-		defer cancel()
-		go func() {
-			defer cancel()
-			for req := range reqs {
-				_ = req.Reply(false, nil)
+		switch req.Type {
+		case "pty-req":
+			// OpenSSH negotiates dimensions before it sends the exec.
+			// Retain metadata only; this never allocates a PTY on the Hub.
+			ok := false
+			if pty == nil && shell != nil {
+				pty, ok = parseTerminalPTY(req.Payload)
 			}
-		}()
-		status := execute(ctx, profile, command, ch, ch.Stderr())
-		_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{uint32(status)}))
-		return
+			_ = req.Reply(ok, nil)
+		case "exec":
+			var payload struct{ Command string }
+			if connCtx.Err() != nil || ssh.Unmarshal(req.Payload, &payload) != nil {
+				_ = req.Reply(false, nil)
+				return
+			}
+			profile, command, err := wishwire.Decode(payload.Command)
+			shellProfile, shellErr := wishwire.DecodeXSSH(payload.Command)
+			interactive := pty != nil && shellErr == nil
+			if !(interactive || pty == nil && err == nil) {
+				_ = req.Reply(false, nil)
+				return
+			}
+			if req.Reply(true, nil) != nil {
+				return
+			}
+			ctx, cancel := context.WithCancel(connCtx)
+			defer cancel()
+			var terminal *shellTerminal
+			if interactive {
+				terminal = newShellTerminal(ctx, ch, *pty, func() { _ = conn.Close() })
+			}
+			go func() {
+				defer cancel()
+				for req := range reqs {
+					ok := terminal != nil && req.Type == "window-change" && terminal.resize(req.Payload)
+					_ = req.Reply(ok, nil)
+				}
+			}()
+			var status int
+			if interactive {
+				status = shell(ctx, shellProfile, terminal)
+			} else {
+				status = execute(ctx, profile, command, ch, ch.Stderr())
+			}
+			_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{uint32(status)}))
+			return
+		default:
+			_ = req.Reply(false, nil)
+		}
 	}
 }

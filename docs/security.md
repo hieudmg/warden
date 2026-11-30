@@ -84,12 +84,16 @@ callers. Wish authenticates only with dedicated enrolled SSH public keys.
 No OS authorized-keys files, login credentials, passwords, certificates, or
 per-profile ACLs are used for Wish caller authentication.
 
-**Every enrolled key can execute commands on every active SSH profile.** Treat
-enrollment and private-key custody as granting that access. Revoking a key
-closes its existing Wish connections; disabling closes all of them. Disconnects
-close the target SSH session but cannot guarantee a detached target process has
-stopped. No caller shell, PTY, agent forwarding, TCP forwarding, or subsystem
-is exposed. Existing stored jump routes can still be used to reach the target.
+**Every enrolled key can run commands or open shells on every active SSH
+profile.** The hosted picker also shows active profile names, groups, hosts and
+ports to enrolled callers, not notes or credentials. Treat enrollment and
+private-key custody as granting that access. Revoking a key closes its existing
+Wish connections; disabling closes all of them. Disconnects close the target SSH
+session but cannot guarantee a detached target process has stopped. There is
+no Hub shell or Hub PTY, agent forwarding, arbitrary TCP forwarding, or
+subsystem access. Only the target provides a PTY for `wish xssh`. Stored
+jump routes are still used; neither the caller's nor the Hub's agent is
+forwarded or used to authenticate to the target.
 
 Pin the separate Wish host key in the caller's `~/.ssh/known_hosts`
 (`%USERPROFILE%\.ssh\known_hosts` on Windows) using the public key and
@@ -99,11 +103,43 @@ fallback to the default. The caller uses native OpenSSH, but for Wish it
 enforces strict verification against this one file and the label from
 `WARDEN_WISH_ADDR`. It does not take host trust from SSH config, global files,
 DNS, host-key commands, GSSAPI key exchange, or an existing multiplexed
-connection. The Warden service account must separately pin the target and any
-jump keys in its own platform-standard `known_hosts` file. Both hops reject
-missing trust files and unknown or changed keys without trust prompts or
-writes to the files. Legacy tools and transport endpoints are unchanged;
-the Wish client never receives a target credential bundle.
+connection. Outbound host trust is separate. Both Wish commands read the
+administrator's service-account `~/.ssh/known_hosts`. Wish never creates,
+edits or replaces that file. On Linux, both also check the service account's
+`~/.warden-wish/approved_hosts`. An absent source is not a veto, but an
+unreadable or malformed present source is. A source that disagrees with the
+presented key vetoes it, even across algorithms. A key allowed by the Warden
+file cannot override a manual mismatch or revocation. Host certificates
+still require a valid manual host CA; an approved pin, if present, must
+match the certified key. A revocation is not an approval.
+
+On Linux, `wish xssh` can offer an authenticated caller approval of an
+**unknown** target or jump key. Verify the fingerprint out of band before
+accepting: approving an attacker's key can expose stored credentials to
+that host. Manual verified pins avoid first-use risk. The Hub writes the
+accepted exact endpoint and key **before** SSH authentication to that hop.
+`wish ssh` never prompts or writes pins.
+
+The Warden directory is service-account-owned (0700); the approval file
+and stable `approved_hosts.lock` sidecar are also service-account-owned
+(0600). Wish rejects unsafe aliases and refuses to overwrite a file that
+does not match its managed format. It rechecks trust under lock, then writes
+and syncs a private file on the same filesystem before atomic publication.
+A failed write or sync does not expose the pin to strict readers. A crash
+can still lose the newest rename before it reaches disk. Do not edit or
+replace the Warden-managed file or lock while serving; the sidecar
+coordinates Wish processes, not external editors. Manual policy edits
+have effect on subsequent trust checks; they do not proactively terminate
+established sessions.
+
+On non-Linux server builds, provision verified manual pins; Warden's
+approval file is not used. This does not limit clients on other platforms.
+
+The interactive setup timeout disconnects a stalled caller, including one
+that is not reading the host-key prompt. It does not limit an established
+shell. No terminal input, output or prompt response is recorded in the Hub
+audit log. Legacy tools and transport endpoints are unchanged; the Wish
+client never receives a target credential bundle.
 
 ## SSH host keys (legacy commands)
 
