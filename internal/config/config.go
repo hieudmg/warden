@@ -75,6 +75,7 @@ type serverFileConfig struct {
 type clientFileConfig struct {
 	APIBaseURL *string `json:"api_base_url"`
 	Timeout    *string `json:"timeout"`
+	WishAddr   string  `json:"wish_addr"`
 }
 
 func DefaultServer() Server {
@@ -153,6 +154,21 @@ func LoadClient(opts ClientOptions) (Client, error) {
 	return cfg, nil
 }
 
+// LoadWishAddr reads wish_addr from the selected client config without applying
+// HTTP client settings.
+func LoadWishAddr(opts ClientOptions) (string, error) {
+	lookupEnv := opts.LookupEnv
+	if lookupEnv == nil {
+		lookupEnv = os.LookupEnv
+	}
+	path, required, err := clientConfigPath(opts, lookupEnv)
+	if err != nil {
+		return "", err
+	}
+	cfg, err := readClientFile(path, required, opts.readFile)
+	return cfg.WishAddr, err
+}
+
 func serverConfigPath(opts ServerOptions, lookupEnv func(string) (string, bool)) (string, bool, error) {
 	return resolveConfigPath(opts.ConfigPath, opts.ConfigPathSet, serverConfigEnv, lookupEnv, opts.defaultConfigPath, DefaultServerConfigPath())
 }
@@ -207,15 +223,22 @@ func mergeServerFile(cfg *Server, path string, required bool, readFile func(stri
 	return nil
 }
 
-func mergeClientFile(cfg *Client, path string, required bool, readFile func(string) ([]byte, error)) error {
+func readClientFile(path string, required bool, readFile func(string) ([]byte, error)) (clientFileConfig, error) {
+	var cfg clientFileConfig
 	data, err := readConfigFile(path, required, readFile)
 	if err != nil || data == nil {
-		return err
+		return cfg, err
 	}
+	if err := decodeStrictJSON(data, &cfg); err != nil {
+		return clientFileConfig{}, fmt.Errorf("decode client config %q: %w", path, err)
+	}
+	return cfg, nil
+}
 
-	var fileCfg clientFileConfig
-	if err := decodeStrictJSON(data, &fileCfg); err != nil {
-		return fmt.Errorf("decode client config %q: %w", path, err)
+func mergeClientFile(cfg *Client, path string, required bool, readFile func(string) ([]byte, error)) error {
+	fileCfg, err := readClientFile(path, required, readFile)
+	if err != nil {
+		return err
 	}
 
 	if fileCfg.APIBaseURL != nil {

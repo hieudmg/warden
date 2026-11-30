@@ -100,15 +100,28 @@ a vendor-specific setting, it can reject the config and fail closed.
 Enable the listener in **Settings → Wish** and enroll the public part of a
 dedicated caller key pair. Get the Wish host public key and fingerprint from
 your trusted administrator. Pin the verified key in your `~/.ssh/known_hosts`
-(`%USERPROFILE%\.ssh\known_hosts` on Windows). Use the address from
-`WARDEN_WISH_ADDR`, even when SSH config maps an alias to another hostname.
+(`%USERPROFILE%\.ssh\known_hosts` on Windows). Use the configured Wish
+address, even when SSH config maps an alias to another hostname.
 For example, use `[warden.example]:2222 ssh-ed25519 AAAA...`, or
 `[2001:db8::1]:2222 ssh-ed25519 AAAA...` for IPv6. At port 22, use only the
 hostname or IP address, without brackets or a port.
 
-`WARDEN_WISH_ADDR` (host:port, with brackets for IPv6) is the only required
-Warden setting. If you set `WARDEN_WISH_CLIENT_KNOWN_HOSTS` to a path, Warden
-uses only that file. The caller-to-Wish hop never uses another trust source,
+Both commands need the **Wish server's** `host:port`, not the target
+connection's address or the Hub web URL. Use the port in **Settings → Wish**
+and put brackets around IPv6 literals. Example `client.json`:
+
+```json
+{"wish_addr": "warden.example:2222"}
+```
+
+If set, `WARDEN_WISH_ADDR` overrides `wish_addr` without reading the file;
+a blank or invalid override is an error. Otherwise, the file is selected by
+`warden --config <path> wish …`, then `WARDEN_CLIENT_CONFIG`, then the
+[default client path](configuration.md#client). Warden does not infer a Wish
+address from other settings. Wish help works offline without configuration.
+
+If you set `WARDEN_WISH_CLIENT_KNOWN_HOSTS` to a path, Warden uses only that
+file. The caller-to-Wish hop never uses another trust source,
 prompts to trust the Wish listener's key, or writes to the caller's
 `known_hosts`. A missing trust file or an unknown or changed Wish listener
 key fails closed.
@@ -124,17 +137,16 @@ newlines or literal `${...}` tokens, and key paths containing `%`, are not
 supported.
 
 ```bash
-export WARDEN_WISH_ADDR=warden.example:2222
+# With wish_addr set in client.json:
 export WARDEN_WISH_CLIENT_KEY="$HOME/.ssh/warden_wish"
 warden wish ssh example "cd ~/Downloads && ls -la"
 warden wish xssh example
 warden wish xssh
 ```
 
-The caller connects as `warden` on the port in `WARDEN_WISH_ADDR`. Both
-commands disable proxy/jump routing on this hop, SSH connection sharing,
-forwarding, and configured local/remote commands. Neither command reads the
-legacy client JSON or calls the Hub HTTP API.
+The caller connects as `warden` on the selected Wish port. Both commands
+disable proxy/jump routing on this hop, SSH connection sharing, forwarding,
+and configured local/remote commands. Neither command calls the Hub HTTP API.
 
 - `wish ssh` runs a single command on the named target, without stdin or a PTY.
   Pass the whole target command as one quoted argument. Stdout, stderr and

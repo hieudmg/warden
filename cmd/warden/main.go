@@ -103,7 +103,9 @@ func run(args []string, stdout, stderr io.Writer, lookupEnv func(string) (string
 	case "http":
 		return runHTTP(rest[1:], *configPath, configPathSet, stdout, stderr, lookupEnv)
 	case "wish":
-		return runWish(rest[1:], stdout, stderr, lookupEnv, mode)
+		return runWish(rest[1:], stdout, stderr, config.ClientOptions{
+			ConfigPath: *configPath, ConfigPathSet: configPathSet, LookupEnv: lookupEnv,
+		}, mode)
 	case "ssh":
 		return runSSH(rest[1:], *configPath, configPathSet, stdout, stderr, lookupEnv)
 	case "db":
