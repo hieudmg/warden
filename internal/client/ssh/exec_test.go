@@ -296,7 +296,7 @@ func TestRunCommandThroughHTTPProxyCoalescedBanner(t *testing.T) {
 	t.Parallel()
 
 	srv := newTestSSHServer(t, "s3cret", nil)
-	proxy := startCoalescingProxy(t)
+	proxy := startCoalescingProxy(t, "HTTP/1.1 200 Connection Established\r\n\r\n")
 
 	target := targetNode("s", srv.addr)
 	target.Username = "user"
@@ -315,6 +315,23 @@ func TestRunCommandThroughHTTPProxyCoalescedBanner(t *testing.T) {
 	}
 	if got := proxy.sawConnect(); got != srv.addr {
 		t.Fatalf("proxy CONNECT target = %q, want %q", got, srv.addr)
+	}
+}
+
+func TestRunCommandThroughHTTPProxyAcceptsLargeLegacyResponse(t *testing.T) {
+	srv := newTestSSHServer(t, "s3cret", nil)
+	const prefix, suffix = "HTTP/1.1 200 Connection Established\r\nX-Fixture: ", "\r\n\r\n"
+	head := prefix + strings.Repeat("x", 32769-len(prefix)-len(suffix)) + suffix
+	proxy := startCoalescingProxy(t, head)
+	target := targetNode("legacy-proxy", srv.addr)
+	target.Username, target.Password = "user", []byte("s3cret")
+	target.ProxyHost, target.ProxyPort = proxy.host, proxy.port
+
+	var stdout bytes.Buffer
+	err := runCommand(t.Context(), model.SSHBundle{Target: target}, "echo legacy-large-head",
+		Streams{Stdout: &stdout}, testOptions())
+	if err != nil || strings.TrimSpace(stdout.String()) != "legacy-large-head" {
+		t.Fatalf("legacy CONNECT with %d-byte head (plus SSH banner): stdout=%q err=%v", len(head), &stdout, err)
 	}
 }
 
@@ -349,7 +366,7 @@ func TestProxyConnectStuckProxyBoundedByDeadline(t *testing.T) {
 	start := time.Now()
 	conn, err := proxyConnect(func(addr string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(t.Context(), "tcp", addr)
-	}, node, "10.255.255.1:22", 300*time.Millisecond)
+	}, node, "10.255.255.1:22", 300*time.Millisecond, 0)
 	elapsed := time.Since(start)
 	if err == nil {
 		if conn != nil {
@@ -455,7 +472,7 @@ func (p *testProxy) sawConnect() string {
 // startCoalescingProxy starts an HTTP CONNECT proxy that answers the
 // client with the 200 response and the upstream SSH banner in a single
 // write, reproducing a coalesced TCP segment.
-func startCoalescingProxy(t *testing.T) *testProxy {
+func startCoalescingProxy(t *testing.T, response string) *testProxy {
 	t.Helper()
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -472,14 +489,14 @@ func startCoalescingProxy(t *testing.T) *testProxy {
 			if err != nil {
 				return
 			}
-			go p.handleCoalesced(conn)
+			go p.handleCoalesced(conn, response)
 		}
 	}()
 	t.Cleanup(func() { ln.Close() })
 	return p
 }
 
-func (p *testProxy) handleCoalesced(conn net.Conn) {
+func (p *testProxy) handleCoalesced(conn net.Conn, response string) {
 	defer conn.Close()
 
 	br := bufio.NewReader(conn)
@@ -521,15 +538,23 @@ func (p *testProxy) handleCoalesced(conn net.Conn) {
 		return
 	}
 
-	resp := append([]byte("HTTP/1.1 200 Connection Established\r\n\r\n"), banner[:n]...)
+	resp := append([]byte(response), banner[:n]...)
 	if _, err := conn.Write(resp); err != nil {
 		return
 	}
 
 	var wg sync.WaitGroup
 	wg.Add(2)
-	go func() { defer wg.Done(); io.Copy(conn, upstream) }()
-	go func() { defer wg.Done(); io.Copy(upstream, conn) }()
+	go func() {
+		defer wg.Done()
+		_, _ = io.Copy(conn, upstream)
+		_ = conn.(*net.TCPConn).CloseWrite()
+	}()
+	go func() {
+		defer wg.Done()
+		_, _ = io.Copy(upstream, br)
+		_ = upstream.(*net.TCPConn).CloseWrite()
+	}()
 	wg.Wait()
 }
 

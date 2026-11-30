@@ -2,6 +2,7 @@ package ssh
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -147,7 +148,7 @@ func DialChain(ctx context.Context, bundle model.SSHBundle, opts DialOptions) (*
 	}
 	for _, hop := range bundle.Jumps {
 		reportProgress(opts.Progress, "Connecting to "+hop.Name+"...")
-		nc, err := dialNode(ctx, hop, dialTCP, cb)
+		nc, err := dialNode(ctx, hop, dialTCP, cb, opts)
 		if err != nil {
 			return fail("jump", hop, err)
 		}
@@ -156,7 +157,7 @@ func DialChain(ctx context.Context, bundle model.SSHBundle, opts DialOptions) (*
 	}
 
 	reportProgress(opts.Progress, "Connecting to "+bundle.Target.Name+"...")
-	nc, err := dialNode(ctx, bundle.Target, dialTCP, cb)
+	nc, err := dialNode(ctx, bundle.Target, dialTCP, cb, opts)
 	if err != nil {
 		return fail("target", bundle.Target, err)
 	}
@@ -214,13 +215,13 @@ type nodeClient struct {
 // node's HTTP CONNECT proxy. When the node has no explicit credential, the
 // local ssh-agent is tried and, on success, kept available for agent
 // forwarding.
-func dialNode(ctx context.Context, node model.SSHNode, dialTCP func(string) (net.Conn, error), cb ssh.HostKeyCallback) (*nodeClient, error) {
+func dialNode(ctx context.Context, node model.SSHNode, dialTCP func(string) (net.Conn, error), cb ssh.HostKeyCallback, opts DialOptions) (*nodeClient, error) {
 	addr := net.JoinHostPort(node.Host, strconv.Itoa(node.Port))
 
 	var raw net.Conn
 	var err error
 	if node.ProxyHost != "" {
-		raw, err = proxyConnect(dialTCP, node, addr, handshakeTimeout)
+		raw, err = proxyConnect(dialTCP, node, addr, handshakeTimeout, opts.MaxProxyResponseHeadBytes)
 	} else {
 		raw, err = dialTCP(addr)
 	}
@@ -230,7 +231,7 @@ func dialNode(ctx context.Context, node model.SSHNode, dialTCP func(string) (net
 
 	nc := &nodeClient{}
 	stopAgentWatch := func() {}
-	if len(node.Password) == 0 && len(node.PrivateKey) == 0 {
+	if !opts.DisableAgent && len(node.Password) == 0 && len(node.PrivateKey) == 0 {
 		if sock := os.Getenv("SSH_AUTH_SOCK"); sock != "" {
 			if agConn, derr := (&net.Dialer{}).DialContext(ctx, "unix", sock); derr == nil {
 				nc.agentConn = agConn
@@ -318,7 +319,7 @@ func (c *bufferedConn) Read(p []byte) (int, error) { return c.r.Read(p) }
 // proxyConnect reaches the HTTP proxy using the same dial path as a direct
 // node. Preserve bytes the proxy forwards immediately after its 200 response
 // so the upstream SSH banner is not truncated.
-func proxyConnect(dialTCP func(string) (net.Conn, error), node model.SSHNode, targetAddr string, timeout time.Duration) (net.Conn, error) {
+func proxyConnect(dialTCP func(string) (net.Conn, error), node model.SSHNode, targetAddr string, timeout time.Duration, maxResponseHeadBytes int) (net.Conn, error) {
 	proxyAddr := net.JoinHostPort(node.ProxyHost, strconv.Itoa(node.ProxyPort))
 	conn, err := dialTCP(proxyAddr)
 	if err != nil {
@@ -343,7 +344,7 @@ func proxyConnect(dialTCP func(string) (net.Conn, error), node model.SSHNode, ta
 	if err := writeConnectRequest(conn, targetAddr, node); err != nil {
 		return nil, err
 	}
-	if err := expectProxyResponse(br); err != nil {
+	if err := expectProxyResponse(br, maxResponseHeadBytes); err != nil {
 		return nil, err
 	}
 	// Tunnel established: clear the negotiation deadline; the SSH
@@ -373,11 +374,34 @@ func writeConnectRequest(w io.Writer, targetAddr string, node model.SSHNode) err
 // response — such as an upstream SSH banner coalesced into the same
 // segment — stay buffered in br and reach the SSH handshake via the
 // returned bufferedConn.
-func expectProxyResponse(br *bufio.Reader) error {
-	statusLine, err := br.ReadString('\n')
+func expectProxyResponse(br *bufio.Reader, maxHeadBytes int) error {
+	remaining := maxHeadBytes
+	var scratch []byte
+	readLine := func() ([]byte, error) {
+		if maxHeadBytes <= 0 {
+			return br.ReadBytes('\n')
+		}
+		scratch = scratch[:0]
+		for {
+			fragment, err := br.ReadSlice('\n')
+			if len(fragment) > remaining {
+				return nil, fmt.Errorf("CONNECT response exceeds the %d-byte header limit", maxHeadBytes)
+			}
+			remaining -= len(fragment)
+			if len(scratch) == 0 && err == nil {
+				return fragment, nil
+			}
+			scratch = append(scratch, fragment...)
+			if err != bufio.ErrBufferFull {
+				return scratch, err
+			}
+		}
+	}
+	rawStatus, err := readLine()
 	if err != nil {
 		return fmt.Errorf("read proxy response: %w", err)
 	}
+	statusLine := string(rawStatus)
 	fields := strings.Fields(statusLine)
 	if len(fields) < 2 || fields[0] != "HTTP/1.1" {
 		return fmt.Errorf("invalid proxy response %q", strings.TrimSpace(statusLine))
@@ -386,11 +410,11 @@ func expectProxyResponse(br *bufio.Reader) error {
 		return fmt.Errorf("proxy CONNECT failed: %s", strings.TrimSpace(statusLine))
 	}
 	for {
-		line, err := br.ReadString('\n')
+		line, err := readLine()
 		if err != nil {
 			return fmt.Errorf("read proxy headers: %w", err)
 		}
-		if strings.TrimRight(line, "\r\n") == "" {
+		if len(bytes.TrimRight(line, "\r\n")) == 0 {
 			return nil
 		}
 	}

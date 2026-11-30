@@ -102,6 +102,8 @@ func run(args []string, stdout, stderr io.Writer, lookupEnv func(string) (string
 		return runAgent(rest[1:], stderr)
 	case "http":
 		return runHTTP(rest[1:], *configPath, configPathSet, stdout, stderr, lookupEnv)
+	case "wish":
+		return runWish(rest[1:], stdout, stderr, lookupEnv)
 	case "ssh":
 		return runSSH(rest[1:], *configPath, configPathSet, stdout, stderr, lookupEnv)
 	case "db":
@@ -1276,6 +1278,8 @@ Commands:
   http METHOD CONNECTION PATH [BODY]
                              Send a request using server-held HTTP credentials
   ssh <connection> <command>  Run one remote command over SSH
+  wish ssh <connection> <command>
+                             Run one target command through experimental Wish
   db <connection> <sql>       Execute one MySQL/MariaDB statement
   xssh [connection]           Open an interactive SSH shell (picker if omitted)
   cp <source> <destination>   Copy files/directories (SFTP by default)

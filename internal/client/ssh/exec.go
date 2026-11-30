@@ -41,6 +41,11 @@ type DialOptions struct {
 	// Progress receives non-secret interactive connection status messages.
 	// It is ignored when nil.
 	Progress func(string)
+	// DisableAgent restricts authentication to credentials from the bundle.
+	DisableAgent bool
+	// MaxProxyResponseHeadBytes limits CONNECT status and headers together.
+	// Zero preserves the legacy unbounded response parser.
+	MaxProxyResponseHeadBytes int
 }
 
 // ExitStatusError reports a remote command that exited nonzero.

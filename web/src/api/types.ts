@@ -2,6 +2,30 @@
 // internal/model/report.go). Secret values are never present in response
 // types; Has* booleans report presence only.
 
+export interface WishConfiguration {
+  enabled: boolean
+  port: number
+}
+
+export interface WishCallerKey {
+  name: string
+  fingerprint: string
+}
+
+export interface WishCallerKeyRequest {
+  name: string
+  public_key: string
+}
+
+export interface WishState extends WishConfiguration {
+  address: string
+  listening: boolean
+  listener_error: string
+  host_public_key: string
+  host_key_fingerprint: string
+  keys: WishCallerKey[]
+}
+
 export interface SSHConnection {
   id: number
   name: string
