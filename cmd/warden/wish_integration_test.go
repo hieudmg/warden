@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/agent"
 	"golang.org/x/crypto/ssh/knownhosts"
 
 	"warden/internal/model"
@@ -142,14 +143,18 @@ func TestWishSSHLoopback(t *testing.T) {
 	if state := requestWishSettings(t, http.MethodGet, settingsURL, nil, http.StatusOK); !state.Listening || state.Port != portNum || state.Address != addr {
 		t.Fatalf("bind failure replaced settings: %+v", state)
 	}
-	invoke := func(key, pins, name, command string) (int, string, string) {
+	invoke := func(key *string, pins, name, command string, agentSocket ...string) (int, string, string) {
 		t.Helper()
 		short, stop := context.WithTimeout(ctx, 5*time.Second)
 		defer stop()
-		cmd := newWishProcess(short, clientBin, []string{
-			"WARDEN_WISH_ADDR=" + addr, "WARDEN_WISH_CLIENT_KEY=" + key,
-			"WARDEN_WISH_CLIENT_KNOWN_HOSTS=" + pins, "WARDEN_CLIENT_CONFIG=/must-not-be-read",
-		}, "wish", "ssh", name, command)
+		env := []string{"WARDEN_WISH_ADDR=" + addr, "WARDEN_WISH_CLIENT_KNOWN_HOSTS=" + pins, "WARDEN_CLIENT_CONFIG=/must-not-be-read"}
+		if key != nil {
+			env = append(env, "WARDEN_WISH_CLIENT_KEY="+*key)
+		}
+		if len(agentSocket) != 0 {
+			env = append(env, "SSH_AUTH_SOCK="+agentSocket[0])
+		}
+		cmd := newWishProcess(short, clientBin, env, "wish", "ssh", name, command)
 		var stdout, stderr bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &stdout, &stderr
 		status := 0
@@ -171,7 +176,7 @@ func TestWishSSHLoopback(t *testing.T) {
 			{callerPath, "cd ~/Downloads && ls -la", 0},
 			{otherCallerPath, "printf '%s\\n' \"$HOME\"; exit 37", 37},
 		} {
-			code, stdout, stderr := invoke(tc.key, clientKnown, "example", tc.command)
+			code, stdout, stderr := invoke(&tc.key, clientKnown, "example", tc.command)
 			if code != tc.status || stdout != "target stdout\n" || stderr != "target stderr\n" {
 				t.Fatalf("exit=%d stdout=%q stderr=%q; want %d and separate target streams", code, stdout, stderr, tc.status)
 			}
@@ -182,6 +187,62 @@ func TestWishSSHLoopback(t *testing.T) {
 				}
 			default:
 				t.Fatal("target received no command")
+			}
+		}
+	})
+	t.Run("local SSH agent authentication", func(t *testing.T) {
+		enrolled := startWishSSHAgent(t, callerPath)
+		nonEnrolled := startWishSSHAgent(t, strangerPath)
+		empty := startWishSSHAgent(t, "")
+		unavailable := enrolled + "-missing"
+		badKey := wishTestFile(t, dir, "bad-client-key", []byte("not a private key"))
+		const command = "agent authentication fixture"
+		blankKey, whitespaceKey := "", " \t "
+		for _, tc := range []struct {
+			name, socket, pins, wantError string
+			key                           *string
+		}{
+			{name: "agent only with key variable absent", socket: enrolled, pins: clientKnown},
+			{name: "explicit blank key never falls back", key: &blankKey, socket: enrolled, pins: clientKnown, wantError: "WARDEN_WISH_CLIENT_KEY is set but blank"},
+			{name: "explicit whitespace key never falls back", key: &whitespaceKey, socket: enrolled, pins: clientKnown, wantError: "WARDEN_WISH_CLIENT_KEY is set but blank"},
+			{name: "explicit key ignores unavailable agent", key: &callerPath, socket: unavailable, pins: clientKnown},
+			{name: "agent unavailable", socket: unavailable, pins: clientKnown, wantError: "connect to SSH agent"},
+			{name: "empty agent", socket: empty, pins: clientKnown, wantError: "SSH agent has no loaded keys"},
+			{name: "unenrolled agent key", socket: nonEnrolled, pins: clientKnown, wantError: "unable to authenticate"},
+			{name: "invalid explicit key never falls back", key: &badKey, socket: enrolled, pins: clientKnown, wantError: "read Wish client key"},
+			{name: "unenrolled explicit key never falls back", key: &strangerPath, socket: enrolled, pins: clientKnown, wantError: "unable to authenticate"},
+			{name: "agent still requires verified Wish host", socket: enrolled, pins: wrongPin, wantError: "knownhosts: key mismatch"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				code, stdout, stderr := invoke(tc.key, tc.pins, "example", command, tc.socket)
+				if tc.wantError != "" {
+					if code != 1 || stdout != "" || !strings.Contains(stderr, tc.wantError) {
+						t.Errorf("exit=%d stdout=%q stderr=%q; want exit 1 and %q", code, stdout, stderr, tc.wantError)
+					}
+					select {
+					case got := <-commands:
+						t.Errorf("rejected authentication executed target command %q", got)
+					default:
+					}
+					return
+				}
+				if code != 0 || stdout != "target stdout\n" || stderr != "target stderr\n" {
+					t.Fatalf("exit=%d stdout=%q stderr=%q; want success and separate target streams", code, stdout, stderr)
+				}
+				select {
+				case got := <-commands:
+					if got != command {
+						t.Errorf("target received %q, want %q", got, command)
+					}
+				default:
+					t.Fatal("target received no command")
+				}
+			})
+		}
+		if runtime.GOOS != "windows" {
+			code, stdout, stderr := invoke(nil, clientKnown, "example", command)
+			if code != 1 || stdout != "" || !strings.Contains(stderr, "SSH_AUTH_SOCK is not set") {
+				t.Fatalf("missing socket: exit=%d stdout=%q stderr=%q", code, stdout, stderr)
 			}
 		}
 	})
@@ -196,7 +257,7 @@ func TestWishSSHLoopback(t *testing.T) {
 		{"archived profile", callerPath, clientKnown, "archived"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			code, stdout, stderr := invoke(tc.key, tc.pins, tc.target, "cd ~/Downloads && ls -la")
+			code, stdout, stderr := invoke(&tc.key, tc.pins, tc.target, "cd ~/Downloads && ls -la")
 			if code != 1 || stdout != "" || stderr == "" || strings.Contains(stderr, wishFixturePassword) {
 				t.Fatalf("exit=%d stdout=%q stderr=%q; want a failure without credentials", code, stdout, stderr)
 			}
@@ -353,7 +414,7 @@ func TestWishSSHLoopback(t *testing.T) {
 		case <-time.After(2 * time.Second):
 			t.Fatal("revocation did not close the target command session")
 		}
-		code, _, _ := invoke(callerPath, clientKnown, "example", "cd ~/Downloads && ls -la")
+		code, _, _ := invoke(&callerPath, clientKnown, "example", "cd ~/Downloads && ls -la")
 		if code != 1 {
 			t.Fatalf("revoked key CLI status=%d", code)
 		}
@@ -743,6 +804,44 @@ func startWishOversizedCONNECTProxy(t *testing.T, target string) (string, int) {
 	t.Cleanup(proxy.Close)
 	addr := proxy.Listener.Addr().(*net.TCPAddr)
 	return addr.IP.String(), addr.Port
+}
+
+// Serve the real OpenSSH agent protocol with fixture keys only.
+func startWishSSHAgent(t *testing.T, keyPath string) string {
+	t.Helper()
+	keys := agent.NewKeyring()
+	if keyPath != "" {
+		raw, err := os.ReadFile(keyPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		key, err := ssh.ParseRawPrivateKey(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := keys.Add(agent.AddedKey{PrivateKey: key}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ln := listenWishSSHAgent(t)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+			_ = agent.ServeAgent(keys, conn)
+			conn.Close()
+		}
+	}()
+	t.Cleanup(func() {
+		ln.Close()
+		<-done
+	})
+	return ln.Addr().String()
 }
 
 func startWishTarget(t *testing.T, signer ssh.Signer) (string, <-chan string, <-chan struct{}) {
