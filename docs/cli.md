@@ -93,23 +93,25 @@ example with an entry of the form
 `[warden.example]:2222 ssh-ed25519 AAAA...` (for port 22, use only the
 hostname, without brackets or a port).
 
-By default, Warden asks your local OpenSSH agent to sign. On Unix, start or
-reuse an agent with `SSH_AUTH_SOCK` set. On Windows, Warden uses the native
-OpenSSH Authentication Agent service at `\\.\pipe\openssh-ssh-agent` unless
-`SSH_AUTH_SOCK` points to another local named pipe or Unix socket. Load the
-enrolled key with `ssh-add`; if the key is passphrase-protected, enter the
-passphrase with `ssh-add`, not Warden.
+When `WARDEN_WISH_CLIENT_KEY` is unset, Warden asks your local OpenSSH agent
+to sign. On Unix, start or reuse an agent with `SSH_AUTH_SOCK` set. On Windows,
+Warden uses the native OpenSSH Authentication Agent service at
+`\\.\pipe\openssh-ssh-agent` unless `SSH_AUTH_SOCK` points to another local named
+pipe or Unix socket. Load the enrolled key with `ssh-add`; if the key is
+passphrase-protected, enter the passphrase with `ssh-add`, not Warden.
 
 ```bash
 ssh-add "$HOME/.ssh/warden_wish"
+unset WARDEN_WISH_CLIENT_KEY
 export WARDEN_WISH_ADDR=warden.example:2222
 export WARDEN_WISH_CLIENT_KNOWN_HOSTS="$HOME/.ssh/warden_wish_known_hosts"
 warden wish ssh example "cd ~/Downloads && ls -la"
 ```
 
 To bypass the agent, set `WARDEN_WISH_CLIENT_KEY` to an unencrypted private key
-file (mode `0600` on Unix). Warden uses only that file and does not fall
-back to the agent on error. Warden does not read `~/.ssh/config` for Wish.
+file (mode `0600` on Unix). A blank or whitespace-only value is an error.
+Warden does not fall back to the agent on error and does not read
+`~/.ssh/config` for Wish.
 The agent is used only to authenticate the caller to Wish; it is not forwarded
 to the Hub or target.
 

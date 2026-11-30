@@ -27,7 +27,8 @@ The Hub keeps target credentials. Only the target runs the command.
 Set WARDEN_WISH_ADDR (host:port) and WARDEN_WISH_CLIENT_KNOWN_HOSTS (verified Wish host keys).
 Load an enrolled key into your local OpenSSH agent (SSH_AUTH_SOCK, or the native
 OpenSSH service on Windows). WARDEN_WISH_CLIENT_KEY overrides the agent with an
-unencrypted private key file; errors do not fall back to the agent.
+unencrypted private key file. Unset it to use the agent. A blank value or an
+invalid key file is an error, not a fallback to the agent.
 Separate stdout, stderr, and the remote exit status are preserved.
 No shell session, forwarding, or Hub HTTP API access is used.`)
 		return 0
@@ -94,8 +95,12 @@ func connectWish(addr string, verify ssh.HostKeyCallback, lookupEnv func(string)
 	defer cancel()
 
 	var signers []ssh.Signer
-	keyPath, _ := lookupEnv("WARDEN_WISH_CLIENT_KEY")
-	if keyPath = strings.TrimSpace(keyPath); keyPath != "" {
+	keyPath, keySet := lookupEnv("WARDEN_WISH_CLIENT_KEY")
+	if keySet {
+		keyPath = strings.TrimSpace(keyPath)
+		if keyPath == "" {
+			return nil, fmt.Errorf("WARDEN_WISH_CLIENT_KEY is set but blank; provide a key path or unset it to use the SSH agent")
+		}
 		rawKey, err := os.ReadFile(keyPath)
 		if err != nil {
 			return nil, fmt.Errorf("read Wish client key: %w", err)
