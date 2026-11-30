@@ -1,18 +1,16 @@
 package main
 
 import (
-	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"os"
+	"os/exec"
+	"runtime"
 	"strconv"
 	"strings"
-	"time"
-
-	"golang.org/x/crypto/ssh"
-	"golang.org/x/crypto/ssh/agent"
-	"golang.org/x/crypto/ssh/knownhosts"
 
 	clientssh "warden/internal/client/ssh"
 	"warden/internal/wishwire"
@@ -25,17 +23,16 @@ func runWish(args []string, stdout, stderr io.Writer, lookupEnv func(string) (st
 		fmt.Fprintln(stdout, usage)
 		io.WriteString(stdout, `Experimental: run one quoted command on the named target through Wish.
 The Hub keeps target credentials. Only the target runs the command.
-Set WARDEN_WISH_ADDR (host:port). Pin the verified Wish host key in
-~/.ssh/known_hosts (%USERPROFILE%\.ssh\known_hosts on Windows).
+Requires native OpenSSH (ssh on PATH). Set WARDEN_WISH_ADDR (host:port).
+Pin the verified Wish key for that address in ~/.ssh/known_hosts
+(%USERPROFILE%\.ssh\known_hosts on Windows).
 WARDEN_WISH_CLIENT_KNOWN_HOSTS overrides the default with a single file.
-A blank override is an error. Unknown or changed keys are rejected without
-prompting or writing to known_hosts.
-Load an enrolled key into your local OpenSSH agent (SSH_AUTH_SOCK, or the native
-OpenSSH service on Windows). WARDEN_WISH_CLIENT_KEY overrides the agent with an
-unencrypted private key file. Unset it to use the agent. A blank value or an
-invalid key file is an error, not a fallback to the agent.
+Unknown or changed host keys are rejected without prompting or writing.
+OpenSSH uses its usual identities, SSH config, and agent if available.
+WARDEN_WISH_CLIENT_KEY adds a key file with -i; other identities remain eligible.
+Blank or missing override paths are errors. OpenSSH may prompt for a key passphrase.
 Separate stdout, stderr, and the remote exit status are preserved.
-No shell session, forwarding, or Hub HTTP API access is used.
+No shell session, PTY, forwarding, or Hub HTTP API access is used.
 `)
 		return 0
 	}
@@ -63,97 +60,136 @@ func runWishExec(request string, stdout, stderr io.Writer, lookupEnv func(string
 	}
 	host, port, err := net.SplitHostPort(addr)
 	n, nErr := strconv.Atoi(port)
-	if err != nil || host == "" || nErr != nil || n < 1 || n > 65535 {
-		return 1, fmt.Errorf("WARDEN_WISH_ADDR must be a host:port with port 1–65535")
+	if err != nil || !validWishSSHHost(host) || nErr != nil || n < 1 || n > 65535 {
+		return 1, fmt.Errorf("WARDEN_WISH_ADDR must be a hostname or IP address with port 1–65535 (use brackets for IPv6)")
 	}
-	knownHostsPath, knownHostsSet := lookupEnv("WARDEN_WISH_CLIENT_KNOWN_HOSTS")
-	if knownHostsSet {
-		knownHostsPath = strings.TrimSpace(knownHostsPath)
-		if knownHostsPath == "" {
-			return 1, fmt.Errorf("WARDEN_WISH_CLIENT_KNOWN_HOSTS is set but blank; provide a path or unset it to use the default known_hosts file")
-		}
-	} else {
+	port = strconv.Itoa(n)
+	// Bind trust to the supplied address, even if SSH config maps it to a
+	// different HostName. An explicit label also prevents a port-22 fallback.
+	pinHost := host
+	if n != 22 {
+		pinHost = "[" + host + "]:" + port
+	}
+
+	const trustEnv = "WARDEN_WISH_CLIENT_KNOWN_HOSTS"
+	knownHostsPath, overridden := lookupEnv(trustEnv)
+	trustFile := trustEnv
+	if !overridden {
 		knownHostsPath = clientssh.DefaultKnownHostsPath()
 		if knownHostsPath == "" {
-			return 1, fmt.Errorf("cannot determine Wish known_hosts path; set WARDEN_WISH_CLIENT_KNOWN_HOSTS or configure your home directory")
+			return 1, fmt.Errorf("cannot determine Wish known_hosts path; set %s or configure your home directory", trustEnv)
 		}
+		trustFile = "default Wish known_hosts"
 	}
-	verify, err := knownhosts.New(knownHostsPath)
-	if err != nil {
-		return 1, fmt.Errorf("load Wish known_hosts: %w", err)
-	}
-	client, err := connectWish(addr, verify, lookupEnv)
+	knownHostsPath, err = wishSSHFilePath(knownHostsPath, trustFile)
 	if err != nil {
 		return 1, err
 	}
-	defer client.Close()
-	session, err := client.NewSession()
-	if err != nil {
-		return 1, fmt.Errorf("open Wish session: %w", err)
+	// OpenSSH parses this -o value as a list of paths and expands tokens.
+	// Quote it as one literal filename, independently of OS argument quoting.
+	knownHostsValue := "\"" + strings.NewReplacer(`\`, `\\`, `"`, `\"`, "%", "%%").Replace(knownHostsPath) + "\""
+
+	args := []string{
+		"-T", "-n", "-x", "-a", "-S", "none",
+		"-o", "ClearAllForwardings=yes",
+		"-o", "Tunnel=no",
+		"-o", "ProxyCommand=none", // Also takes precedence over ProxyJump.
+		"-o", "PermitLocalCommand=no",
+		"-o", "ForkAfterAuthentication=no",
+		"-o", "SessionType=default",
+		"-o", "RemoteCommand=none",
+		"-o", "StrictHostKeyChecking=yes",
+		// Some OpenSSH builds support GSSAPI key exchange without a host key.
+		"-o", "IgnoreUnknown=GSSAPIKeyExchange",
+		"-o", "GSSAPIKeyExchange=no",
+		"-o", "NoHostAuthenticationForLocalhost=no",
+		"-o", "CheckHostIP=no",
+		"-o", "UpdateHostKeys=no",
+		"-o", "VerifyHostKeyDNS=no",
+		"-o", "GlobalKnownHostsFile=none",
+		"-o", "KnownHostsCommand=none",
+		"-o", "UserKnownHostsFile=" + knownHostsValue,
+		"-o", "HostKeyAlias=" + pinHost,
+		"-o", "PreferredAuthentications=publickey",
+		"-o", "ConnectTimeout=15",
+		"-l", "warden", "-p", port,
 	}
-	defer session.Close()
-	session.Stdout, session.Stderr = stdout, stderr
-	if err := session.Run(request); err != nil {
-		if exit, ok := err.(*ssh.ExitError); ok && exit.ExitStatus() > 0 {
-			return exit.ExitStatus(), nil
+	const keyEnv = "WARDEN_WISH_CLIENT_KEY"
+	if path, set := lookupEnv(keyEnv); set {
+		path, err := wishSSHFilePath(path, keyEnv)
+		if err != nil {
+			return 1, err
 		}
-		return 1, fmt.Errorf("run Wish command: %w", err)
+		// -i checks the literal filename before OpenSSH's token expansion.
+		if strings.Contains(path, "%") {
+			return 1, fmt.Errorf("%s path must not contain %%", keyEnv)
+		}
+		args = append(args, "-i", path)
+	}
+	args = append(args, "--", host, request)
+
+	sshName := "ssh"
+	if runtime.GOOS == "windows" {
+		sshName = "ssh.exe"
+	}
+	sshPath, err := exec.LookPath(sshName)
+	if err != nil {
+		return 1, fmt.Errorf("find %s on PATH: %w. Install OpenSSH and make sure %s is on PATH", sshName, err, sshName)
+	}
+	cmd := exec.Command(sshPath, args...)
+	cmd.Stdout, cmd.Stderr = stdout, stderr
+	if err := cmd.Run(); err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) && exit.ExitCode() > 0 {
+			return exit.ExitCode(), nil
+		}
+		return 1, fmt.Errorf("run OpenSSH: %w", err)
 	}
 	return 0, nil
 }
 
-func connectWish(addr string, verify ssh.HostKeyCallback, lookupEnv func(string) (string, bool)) (*ssh.Client, error) {
-	deadline := time.Now().Add(15 * time.Second)
-	ctx, cancel := context.WithDeadline(context.Background(), deadline)
-	defer cancel()
+func wishSSHFilePath(path, setting string) (string, error) {
+	if strings.TrimSpace(path) == "" {
+		return "", fmt.Errorf("%s is set but blank; provide a path or unset it", setting)
+	}
+	if strings.ContainsAny(path, "\r\n") || strings.Contains(path, "${") {
+		return "", fmt.Errorf("%s path must not contain newlines or SSH environment tokens", setting)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", fmt.Errorf("read %s: %w", setting, err)
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("%s path must be a regular file", setting)
+	}
+	// Disarm OpenSSH's magic names without cleaning the user's path (in
+	// particular, components before ".." can be meaningful to the OS).
+	if path[0] == '~' || strings.EqualFold(path, "none") {
+		path = "." + string(os.PathSeparator) + path
+	}
+	return path, nil
+}
 
-	var signers []ssh.Signer
-	keyPath, keySet := lookupEnv("WARDEN_WISH_CLIENT_KEY")
-	if keySet {
-		keyPath = strings.TrimSpace(keyPath)
-		if keyPath == "" {
-			return nil, fmt.Errorf("WARDEN_WISH_CLIENT_KEY is set but blank; provide a key path or unset it to use the SSH agent")
-		}
-		rawKey, err := os.ReadFile(keyPath)
-		if err != nil {
-			return nil, fmt.Errorf("read Wish client key: %w", err)
-		}
-		signer, err := ssh.ParsePrivateKey(rawKey)
-		clear(rawKey)
-		if err != nil {
-			return nil, fmt.Errorf("read Wish client key: %w", err)
-		}
-		signers = []ssh.Signer{signer}
-	} else {
-		socket, _ := lookupEnv("SSH_AUTH_SOCK")
-		local, err := dialWishSSHAgent(ctx, socket)
-		if err != nil {
-			return nil, fmt.Errorf("connect to SSH agent: %w", err)
-		}
-		// Keep the agent connection only for caller authentication, never the session.
-		defer local.Close()
-		if err := local.SetDeadline(deadline); err != nil {
-			return nil, fmt.Errorf("set SSH agent deadline: %w", err)
-		}
-		signers, err = agent.NewClient(local).Signers()
-		if err != nil {
-			return nil, fmt.Errorf("list SSH agent keys: %w", err)
-		}
-		if len(signers) == 0 {
-			return nil, fmt.Errorf("SSH agent has no loaded keys; load the enrolled Wish key with ssh-add")
+func validWishSSHHost(host string) bool {
+	// Restrict inputs even when trusted local SSH config uses the hostname in
+	// a Match exec command. In particular, never accept a URI or user@host.
+	if strings.Contains(host, ":") {
+		ip, zone, scoped := strings.Cut(host, "%")
+		addr, err := netip.ParseAddr(ip)
+		return err == nil && addr.Is6() && (!scoped || wishSSHHostWord(zone))
+	}
+	return wishSSHHostWord(host)
+}
+
+func wishSSHHostWord(s string) bool {
+	if s == "" || s[0] == '-' {
+		return false
+	}
+	for _, c := range s {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' ||
+			c == '-' || c == '_' || c == '.') {
+			return false
 		}
 	}
-	cfg := &ssh.ClientConfig{User: "warden", Auth: []ssh.AuthMethod{ssh.PublicKeys(signers...)}, HostKeyCallback: verify}
-	raw, err := (&net.Dialer{}).DialContext(ctx, "tcp", addr)
-	if err != nil {
-		return nil, fmt.Errorf("connect to Wish: %w", err)
-	}
-	_ = raw.SetDeadline(deadline)
-	conn, chans, reqs, err := ssh.NewClientConn(raw, addr, cfg)
-	if err != nil {
-		raw.Close()
-		return nil, fmt.Errorf("connect to Wish: %w", err)
-	}
-	_ = raw.SetDeadline(time.Time{})
-	return ssh.NewClient(conn, chans, reqs), nil
+	return true
 }

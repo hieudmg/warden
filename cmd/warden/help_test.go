@@ -139,7 +139,9 @@ func TestWishSSHHelpDescribesAuthenticationOffline(t *testing.T) {
 	}
 	for _, want := range []string{
 		"WARDEN_WISH_ADDR", "~/.ssh/known_hosts", "WARDEN_WISH_CLIENT_KNOWN_HOSTS overrides",
-		"OpenSSH agent", "SSH_AUTH_SOCK", "WARDEN_WISH_CLIENT_KEY overrides", "No shell session, forwarding",
+		"native OpenSSH (ssh on PATH)", "SSH config, and agent if available",
+		"WARDEN_WISH_CLIENT_KEY adds a key file with -i", "other identities remain eligible",
+		"No shell session, PTY, forwarding",
 	} {
 		if !strings.Contains(stdout.String(), want) {
 			t.Errorf("Wish help missing %q: %s", want, &stdout)
