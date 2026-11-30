@@ -5,15 +5,19 @@ Review code and deployment choices before using it with sensitive systems.
 
 ## Trust boundary
 
-The server has no application authentication. Tailnet membership is the trust
-boundary: every peer that can reach the API can manage profiles, retrieve
-credentials through transport endpoints, run client operations, and invoke
-server-side HTTP requests with stored credentials. No login, session or vault-lock
-mechanism is introduced by HTTP profiles.
+Warden has no application authentication for the web UI or API. **The reverse
+proxy is the sole web administrator authentication boundary.** Configure it to
+authenticate and restrict all access to the UI and API, including
+`/api/v1/settings/wish`. Block direct HTTP access to Warden except from that
+proxy (for example, use a loopback bind and restrict local access, or enforce
+firewall rules on the upstream HTTP port).
 
-Bind loopback and use a tailnet proxy, or bind directly to a Tailscale address.
-Do not expose the API on a public interface. Runtime configuration accepts only
-`localhost`, loopback, or Tailscale addresses.
+**Bypassing the reverse proxy gives an attacker administrator access:** they can
+enroll their own Wish key, enable the listener, and execute commands on active
+SSH profiles with server-held credentials. Direct API callers can also manage
+profiles, retrieve credentials through legacy transport endpoints, and invoke
+credentialed HTTP requests. Tailnet reachability alone is not web administrator
+authentication. Never expose the HTTP listener on a public interface.
 
 ## Credential handling
 
@@ -21,8 +25,9 @@ Do not expose the API on a public interface. Runtime configuration accepts only
 - Each value uses a fresh nonce and resource-bound additional authenticated
   data.
 - The standalone 32-byte master key must have mode `0600`.
-- The server owns the database and master key; it does not execute SSH commands
-  or SQL, but does send HTTP requests with stored credentials.
+- The server owns the database and master key. It sends HTTP requests and, if
+  Wish is enabled, delegates SSH commands to the named target using stored
+  credentials. It does not execute those commands locally or execute SQL.
 - HTTP management reads (list, individual GET and write responses) return only
   metadata/presence flags. Even Basic username is encrypted and never returned.
   There is no HTTP saved-secret download or transport endpoint.
@@ -67,7 +72,31 @@ Import re-encrypts using the destination master key and requires an empty manage
 dataset. Encryption at rest does not protect against a caller who can reach the
 network-trusted management API or a host compromise exposing the master key.
 
-## SSH host keys
+## Wish SSH listener (experimental)
+
+Wish is disabled by default and configured only in **Settings → Wish**. It
+inherits a restricted HTTP bind host (loopback or Tailscale, never wildcard or
+public), on its own TCP port. Protect that port with appropriate network
+restrictions as well. The reverse proxy authenticates web administrators, not
+Wish callers. Wish authenticates only with dedicated enrolled SSH public keys.
+No OS authorized-keys files, login credentials, passwords, certificates, or
+per-profile ACLs are used for Wish caller authentication.
+
+**Every enrolled key can execute commands on every active SSH profile.** Treat
+enrollment and private-key custody as granting that access. Revoking a key
+closes its existing Wish connections; disabling closes all of them. Disconnects
+close the target SSH session but cannot guarantee a detached target process has
+stopped. No caller shell, PTY, agent forwarding, TCP forwarding, or subsystem
+is exposed. Existing stored jump routes can still be used to reach the target.
+
+Pin the separate Wish host key in the caller's known_hosts file using the
+public key/fingerprint from a trusted administrator. The Warden service account
+must separately pin the target and any jump keys in its own `~/.ssh/known_hosts`
+(`%USERPROFILE%\.ssh\known_hosts` on Windows). Both hops reject unknown and
+changed keys without prompts. Legacy tools and transport endpoints are unchanged;
+the Wish client never receives a target credential bundle.
+
+## SSH host keys (legacy commands)
 
 The client verifies host keys against:
 

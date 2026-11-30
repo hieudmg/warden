@@ -93,6 +93,42 @@ credentials. Any reachable management caller is trusted to do so. HTTP is
 unencrypted; prefer HTTPS, whose certificates are verified. See
 [Security](security.md) and [CLI HTTP requests](cli.md#http-requests).
 
+## Wish listener settings (experimental)
+
+Use **Settings → Wish** in the web UI. The listener is disabled by default.
+Enroll each dedicated caller using a name and one plain OpenSSH public-key line
+(e.g. the `.pub` line from a separate `ssh-keygen -t ed25519` key pair). Never
+paste the private key or copy an OS account's authorized keys. At least one
+enrolled key is required to enable Wish; disable it before revoking the last key.
+
+The port and keys persist in the server database. **Apply** takes effect without
+a restart; a bind failure leaves the previous settings and listener intact.
+Changing the active port disconnects callers. The bind host follows the HTTP
+server's restricted loopback or Tailscale address (`localhost` uses
+`127.0.0.1`); Wish refuses wildcard/public HTTP bind hosts. Restrict direct HTTP
+access and authenticate web administrators at your reverse proxy. See
+[Security](security.md#trust-boundary).
+
+At first enable, Warden generates a separate, persistent Wish host key. Its
+private part is encrypted in the database; the UI displays only the public key
+and SHA256 fingerprint. For the upstream hop, provision independently verified
+target and jump keys in the Warden service account's `.ssh/known_hosts`. There
+is no Wish server environment toggle or authorized-keys file. The existing
+managed-data export/import does not transfer Wish settings, keys, or host
+identity.
+
+Only one server process can manage or serve Wish for a database. Other
+processes retain legacy HTTP service but return a Wish settings error; restart
+a secondary after the owner exits to acquire authority. The database must
+use a stable local SQLite path and the same WAL/SHM sidecars (do not hard-link
+it, replace it while open, or use file aliases that change the sidecar paths).
+Wish keeps its own persistent `.warden-wish-*/authority.lock` in the trusted
+database directory. Do not link, replace, or remove it while a server is
+running, and do not use that directory as a database location. The OS releases
+the lock when the owner exits; Warden leaves the sidecar in place.
+An invalid saved host identity disables Wish management and serving without
+preventing legacy HTTP startup or generating a replacement identity.
+
 ## Installer layout
 
 Server installer defaults:

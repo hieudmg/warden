@@ -1,9 +1,9 @@
 # warden-server systemd unit.
 #
 # Install: see deploy/systemd/README.md.
-# The server has no application authentication: tailnet membership is the
-# trust boundary. The listener must be loopback or a tailnet address only;
-# never bind a public interface (see README).
+# HTTP has no application authentication. Require an authenticating reverse
+# proxy for web administrators and block direct HTTP access to this upstream.
+# Tailnet membership alone is not authentication. Never use a public bind.
 #
 # Credentials (master key, passwords, private keys) are NEVER placed in
 # this file or in the environment file /etc/warden/warden-server.env.

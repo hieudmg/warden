@@ -27,6 +27,7 @@ import { HTTPTab } from "@/features/http/http-tab"
 import { GroupsTab } from "@/features/groups/groups-tab"
 import { KeyPairsTab } from "@/features/key-pairs/key-pairs-tab"
 import { ProjectsReportsTab } from "@/features/projects/projects-reports-tab"
+import { WishSettings } from "@/features/settings/wish-settings"
 
 export interface NotificationItem {
   id: number
@@ -36,7 +37,7 @@ export interface NotificationItem {
 
 export type Notify = (message: string, kind: "success" | "error") => void
 
-type Route = "ssh" | "db" | "http" | "groups" | "key-pairs" | "projects"
+type Route = "ssh" | "db" | "http" | "groups" | "key-pairs" | "projects" | "settings"
 
 const routePaths: Record<Route, string> = {
   ssh: "/ssh",
@@ -45,6 +46,7 @@ const routePaths: Record<Route, string> = {
   groups: "/groups",
   "key-pairs": "/key-pairs",
   projects: "/projects",
+  settings: "/settings",
 }
 
 function routeForPath(pathname: string): Route {
@@ -340,6 +342,7 @@ export function App() {
           <TabsTrigger value="groups">Groups</TabsTrigger>
           <TabsTrigger value="key-pairs">Key Pairs</TabsTrigger>
           <TabsTrigger value="projects">Projects &amp; Reports</TabsTrigger>
+          <TabsTrigger value="settings">Settings</TabsTrigger>
         </TabsList>
         <TabsContent value="ssh">
           <SSHTab resource={ssh} groups={groups.data} keyPairs={keyPairs.data} notify={notify} />
@@ -358,6 +361,9 @@ export function App() {
         </TabsContent>
         <TabsContent value="projects">
           <ProjectsReportsTab resource={projects} notify={notify} />
+        </TabsContent>
+        <TabsContent value="settings">
+          {route === "settings" && <WishSettings />}
         </TabsContent>
       </Tabs>
     </div>

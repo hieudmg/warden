@@ -9,6 +9,7 @@ them to the client.
 
 ```text
 warden [-n|--non-interactive|-i|--interactive] ssh <connection> <command>
+warden wish ssh <connection> <command>
 warden [-n|--non-interactive|-i|--interactive] db <connection> <sql>
 warden [-n|--non-interactive|-i|--interactive] db <connection>/<database> <sql>
 warden http [--content-type TYPE] METHOD CONNECTION PATH [BODY]
@@ -82,6 +83,34 @@ warden http --content-type text/plain PUT service /message 'hello'
 `warden http --help` works offline without client configuration or network.
 HTTP response bodies are not sanitized: an upstream may echo sensitive data, so
 handle output as untrusted and potentially confidential.
+
+## Wish SSH commands (experimental)
+
+Enable the listener in **Settings → Wish** and enroll the public part of a
+dedicated caller key pair. Use a separate, access-restricted local private
+key file (mode `0600` on Unix). This CLI supports unencrypted private key
+files only; it does not prompt for a passphrase or use an SSH agent. Get the Wish host public
+key and fingerprint from your trusted administrator. Pin its public key in a
+known_hosts text file, for example with an entry of the form
+`[warden.example]:2222 ssh-ed25519 AAAA...` (for port 22, use only the
+hostname, without brackets or a port).
+
+```bash
+export WARDEN_WISH_ADDR=warden.example:2222
+export WARDEN_WISH_CLIENT_KEY="$HOME/.ssh/warden_wish"
+export WARDEN_WISH_CLIENT_KNOWN_HOSTS="$HOME/.ssh/warden_wish_known_hosts"
+warden wish ssh example "cd ~/Downloads && ls -la"
+```
+
+Use the exact active SSH profile name and pass the whole command as one quoted
+argument. Wish opens only an SSH connection to the configured endpoint: it does
+not read the legacy client JSON or call the Hub HTTP API for discovery or
+credentials. Warden sends the command unchanged to the target. Separate stdout
+and stderr and the target exit status are preserved. Usage errors return 2;
+other failures return 1. No interactive shell, forwarded ports, or stdin relay
+is provided. Both SSH hops require preverified host keys. See
+[Wish settings](configuration.md#wish-listener-settings-experimental) and
+[Security](security.md#wish-ssh-listener-experimental).
 
 ## Database targets
 

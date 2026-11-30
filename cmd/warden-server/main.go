@@ -19,6 +19,7 @@ import (
 	"warden/internal/server/audit"
 	"warden/internal/server/profiles"
 	"warden/internal/server/reports"
+	"warden/internal/server/wish"
 	"warden/internal/store"
 	"warden/internal/upgrade"
 	"warden/internal/web"
@@ -91,10 +92,13 @@ func runServe(args []string, stdout, stderr io.Writer, lookupEnv func(string) (s
 	}
 	defer s.Close()
 
+	wishManager := wish.NewManager(context.Background(), s, cfg.ListenAddr)
+	defer wishManager.Close()
 	rec := audit.New(s)
 	mux := http.NewServeMux()
 	profiles.New(s, rec).Register(mux)
 	reports.New(s, rec).Register(mux)
+	wishManager.Register(mux, rec)
 
 	// The management UI is embedded by default; WARDEN_SERVER_STATIC_FS
 	// overrides it with a directory containing index.html at its root.
@@ -109,6 +113,7 @@ func runServe(args []string, stdout, stderr io.Writer, lookupEnv func(string) (s
 
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(sigCh)
 	select {
 	case err := <-errCh:
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -117,6 +122,7 @@ func runServe(args []string, stdout, stderr io.Writer, lookupEnv func(string) (s
 		}
 		return 0
 	case sig := <-sigCh:
+		wishManager.Close()
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		if err := srv.Shutdown(ctx); err != nil {

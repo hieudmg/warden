@@ -16,6 +16,9 @@ import type {
   ReportRequest,
   SSHConnection,
   SSHConnectionRequest,
+  WishConfiguration,
+  WishCallerKeyRequest,
+  WishState,
 } from "./types"
 
 /** Stable error envelope returned by the Warden JSON API. */
@@ -116,6 +119,15 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
 }
 
 export const api = {
+  getWishSettings: (signal?: AbortSignal): Promise<WishState> =>
+    request<WishState>("/api/v1/settings/wish", { signal }) as Promise<WishState>,
+  updateWishSettings: (payload: WishConfiguration): Promise<WishState> =>
+    request<WishState>("/api/v1/settings/wish", { method: "PUT", json: payload }) as Promise<WishState>,
+  enrollWishKey: (payload: WishCallerKeyRequest): Promise<WishState> =>
+    request<WishState>("/api/v1/settings/wish/keys", { method: "POST", json: payload }) as Promise<WishState>,
+  revokeWishKey: (fingerprint: string): Promise<WishState> =>
+    request<WishState>(`/api/v1/settings/wish/keys?fingerprint=${encodeURIComponent(fingerprint)}`, { method: "DELETE" }) as Promise<WishState>,
+
   // SSH connections
   listSSH: (signal?: AbortSignal): Promise<SSHConnection[]> =>
     request<SSHConnection[]>("/api/v1/ssh-connections", { signal }) as Promise<SSHConnection[]>,

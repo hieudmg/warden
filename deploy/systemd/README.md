@@ -47,9 +47,8 @@ encrypted backup (see the backup section).
 Create `/etc/warden/warden-server.env` (mode `0600`, owned by `warden`):
 
 ```ini
-# Loopback binding. To expose the API over tailnet directly, replace
-# 127.0.0.1 with the tailnet IP (e.g. 100.64.0.3:8080) instead of using
-# tailscale serve. Never use 0.0.0.0 or a public-interface address.
+# Keep HTTP on loopback behind the authenticating reverse proxy.
+# Do not expose this upstream directly to clients; see "Exposure" below.
 WARDEN_SERVER_LISTEN_ADDR=127.0.0.1:8080
 WARDEN_SERVER_DB_PATH=/var/lib/warden/warden.db
 WARDEN_SERVER_MASTER_KEY_PATH=/etc/warden/master.key
@@ -83,22 +82,24 @@ Logs contain only startup/shutdown/audit-write warnings — never
 credentials, SQL text, or command payloads. If a credential string ever
 appears in the journal, treat the deployment as compromised.
 
-## 6. Tailnet-only exposure
+## 6. Exposure
 
-The API has no application authentication. Tailnet membership is the full
-trust boundary, so exposure must be restricted:
+The UI and API have no application authentication. Use a reverse proxy that
+authenticates and authorizes web administrators for **all** Warden UI and API
+routes. Tailnet membership, ACLs, or proxy forwarding alone do not replace
+that authentication.
 
-- **Preferred:** keep `WARDEN_SERVER_LISTEN_ADDR` on `127.0.0.1` and
-  publish the UI/API through a tailnet proxy:
-  `sudo tailscale serve --bg 8080` (Tailscale serves the port over the
-  tailnet with per-node ACLs).
-- **Alternative:** bind directly to the tailnet interface address
-  (`WARDEN_SERVER_LISTEN_ADDR=100.64.0.3:8080`). Verify with
-  `ss -ltnp | grep 8080` that no public-interface listener exists.
-- Do not open firewall holes on the public interface for this port.
-- Restrict tailnet peers with Tailscale ACLs. Every peer that can reach
-  the API can read credentials and run client operations — that is the
-  documented MVP trade-off.
+Keep HTTP on loopback for a local proxy and restrict local access, or firewall
+the upstream so that only the authenticated proxy can reach it. Never bind
+HTTP publicly or let a client bypass the proxy. Direct HTTP clients can read
+legacy credentials and can enroll their own keys, enable Wish, and run
+commands on active SSH profiles using server-held credentials.
+
+Wish itself is optional, uses a separate restricted TCP port, and
+authenticates with enrolled caller keys. Restrict its network access
+separately. For targets and jumps, provision verified pins in the service
+account's `/var/lib/warden/.ssh/known_hosts` and ensure its `HOME` points to
+`/var/lib/warden` under systemd. See [Security](../../docs/security.md).
 
 ## 7. Backup and restore
 
