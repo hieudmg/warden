@@ -123,7 +123,8 @@ private part is encrypted in the database; the UI displays only the public key
 and SHA256 fingerprint. For the upstream hop, provision independently verified
 target and jump keys in the Warden service account's `.ssh/known_hosts`.
 Linux `wish xssh` approvals are stored separately in the service account's
-`~/.warden-wish/approved_hosts` and shared by both Wish commands. Manual
+`~/.warden-wish/approved_hosts` and shared by Wish SSH commands and
+`wish db` tunnels. Manual
 trust can veto those approvals; Wish never writes the manual file. There
 is no Wish server environment toggle or authorized-keys file. The existing
 managed-data export/import does not transfer Wish settings, keys, or host

@@ -102,8 +102,9 @@ credentials, SQL text, or command payloads.
 
 Authenticate web administrators at a trusted reverse proxy and prevent
 direct access to Warden's HTTP port. The web UI and API do not authenticate
-users; bypassing the proxy lets callers enroll Wish keys and run SSH commands
-with stored credentials. Keep HTTP on loopback when the proxy is local, or
+users; bypassing the proxy lets callers enroll Wish keys and use saved SSH,
+database and HTTP profiles with stored credentials, including write access.
+Keep HTTP on loopback when the proxy is local, or
 restrict the upstream port to the proxy with firewall rules. You are
 responsible for firewalling both listeners, especially when the configured host
 is public or a wildcard.

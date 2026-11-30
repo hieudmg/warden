@@ -145,6 +145,12 @@ func (s *Store) scanHTTP(row httpScanner) (model.HTTPProfile, error) {
 func (s *Store) GetHTTP(ctx context.Context, id int64) (model.HTTPProfile, error) {
 	return s.scanHTTP(s.db.QueryRowContext(ctx, httpSelect+" WHERE h.id=?", id))
 }
+
+// GetActiveHTTPByName selects the exact active profile in a single read.
+func (s *Store) GetActiveHTTPByName(ctx context.Context, name string) (model.HTTPProfile, error) {
+	return s.scanHTTP(s.db.QueryRowContext(ctx, httpSelect+" WHERE h.name=? AND h.archived=0", name))
+}
+
 func (s *Store) ListHTTP(ctx context.Context) ([]model.HTTPProfile, error) {
 	rows, err := s.db.QueryContext(ctx, httpSelect+" ORDER BY h.name")
 	if err != nil {

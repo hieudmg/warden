@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"io"
@@ -16,8 +17,8 @@ import (
 	"warden/internal/model"
 )
 
-// maxSQLBytes bounds a single SQL statement sent to the database.
-const maxSQLBytes = 1 << 20 // 1 MiB
+// MaxSQLBytes bounds a single SQL statement sent to the database.
+const MaxSQLBytes = 1 << 20 // 1 MiB
 
 // QueryOptions controls database result presentation.
 type QueryOptions struct {
@@ -78,13 +79,13 @@ func validateSQL(sqlText string) error {
 	if strings.TrimSpace(sqlText) == "" {
 		return errors.New("empty SQL query")
 	}
-	if len(sqlText) > maxSQLBytes {
-		return fmt.Errorf("SQL query exceeds %d bytes", maxSQLBytes)
+	if len(sqlText) > MaxSQLBytes {
+		return fmt.Errorf("SQL query exceeds %d bytes", MaxSQLBytes)
 	}
 	return nil
 }
 
-func runQueryWithDialContext(ctx context.Context, bundle model.DBBundle, sqlText string, out io.Writer, dial DialContextFunc, options QueryOptions) error {
+func mysqlConnector(bundle model.DBBundle, dial DialContextFunc, logger mysql.Logger) (driver.Connector, error) {
 	cfg := mysql.Config{
 		User:   bundle.Username,
 		Passwd: string(bundle.Password),
@@ -93,16 +94,21 @@ func runQueryWithDialContext(ctx context.Context, bundle model.DBBundle, sqlText
 		DBName: bundle.Database,
 		// The MySQL wire packet adds a 1-byte COM_QUERY header to the SQL
 		// text, so MaxAllowedPacket must be one byte larger than the input
-		// bound: a query of exactly maxSQLBytes must not be rejected by the
+		// bound: a query of exactly MaxSQLBytes must not be rejected by the
 		// driver with ErrPktTooLarge.
-		MaxAllowedPacket:     maxSQLBytes + 1,
+		MaxAllowedPacket:     MaxSQLBytes + 1,
 		AllowNativePasswords: true,
+		Logger:               logger,
 	}
 	if dial != nil {
 		cfg.DialFunc = dial
 	}
 
-	connector, err := mysql.NewConnector(&cfg)
+	return mysql.NewConnector(&cfg)
+}
+
+func runQueryWithDialContext(ctx context.Context, bundle model.DBBundle, sqlText string, out io.Writer, dial DialContextFunc, options QueryOptions) error {
+	connector, err := mysqlConnector(bundle, dial, nil)
 	if err != nil {
 		return sanitize(err, bundle)
 	}
@@ -122,26 +128,45 @@ func runQueryWithDialContext(ctx context.Context, bundle model.DBBundle, sqlText
 	if len(cols) == 0 {
 		// The server answered with an OK packet: the statement produced
 		// no result set (e.g. INSERT/UPDATE).
-		if !options.NonInteractive {
-			fmt.Fprintln(out, "Query OK")
-		}
+		_ = WriteResult(out, cols, nil, options)
 		return nil
 	}
 
 	var values [][]string
 	for rows.Next() {
-		raw := make([]any, len(cols))
-		ptrs := make([]any, len(cols))
-		for i := range raw {
-			ptrs[i] = &raw[i]
-		}
-		if err := rows.Scan(ptrs...); err != nil {
+		row, err := scanRow(rows, len(cols))
+		if err != nil {
 			return sanitize(err, bundle)
 		}
-		values = append(values, formatRow(raw))
+		values = append(values, row)
 	}
 	if err := rows.Err(); err != nil {
 		return sanitize(err, bundle)
+	}
+	return WriteResult(out, cols, values, options)
+}
+
+func scanRow(rows *sql.Rows, count int) ([]string, error) {
+	raw := make([]any, count)
+	ptrs := make([]any, count)
+	for i := range raw {
+		ptrs[i] = &raw[i]
+	}
+	if err := rows.Scan(ptrs...); err != nil {
+		return nil, err
+	}
+	return formatRow(raw), nil
+}
+
+// WriteResult renders a completed query using the same format for local and
+// hosted execution. Cells are already normalized by scanRow.
+func WriteResult(out io.Writer, cols []string, values [][]string, options QueryOptions) error {
+	if len(cols) == 0 {
+		if !options.NonInteractive {
+			_, err := fmt.Fprintln(out, "Query OK")
+			return err
+		}
+		return nil
 	}
 	if options.NonInteractive {
 		return writeTSV(out, cols, values)
@@ -185,10 +210,10 @@ func (e *redactedError) Unwrap() error { return e.err }
 
 // formatRow converts scanned database values to printable strings. nil
 // becomes NULL; byte slices (MySQL text columns) become strings.
-func formatRow(raw []any) []string {
+func formatRow[T any](raw []T) []string {
 	row := make([]string, len(raw))
 	for i, v := range raw {
-		switch t := v.(type) {
+		switch t := any(v).(type) {
 		case nil:
 			row[i] = "NULL"
 		case []byte:

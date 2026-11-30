@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -8,9 +9,11 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"os/signal"
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 
 	clientssh "warden/internal/client/ssh"
 	"warden/internal/config"
@@ -18,12 +21,23 @@ import (
 )
 
 func runWish(args []string, stdout, stderr io.Writer, opts config.ClientOptions, mode outputMode) int {
-	const usage = "usage: warden wish ssh <connection> <command>\n       warden wish xssh [connection]"
+	if len(args) > 0 && args[0] == "http" {
+		return runWishHTTP(args[1:], os.Stdin, stdout, stderr, opts)
+	}
+	if len(args) > 0 && args[0] == "db" {
+		return runWishDB(args[1:], stdout, stderr, opts, mode)
+	}
+	const usage = `Usage:
+  warden wish ssh <connection> <command>
+  warden wish xssh [connection]
+  warden [-n|-i] wish db <profile>[/database] "SQL"
+  warden wish http [--content-type TYPE] METHOD CONNECTION PATH [BODY]`
 	if len(args) == 0 || (len(args) == 1 && isHelp(args[0])) ||
 		(len(args) == 2 && (args[0] == "ssh" || args[0] == "xssh") && isHelp(args[1])) {
 		fmt.Fprintln(stdout, usage)
-		io.WriteString(stdout, `Experimental: run one quoted command on the named target through Wish.
-The Hub keeps target credentials. Only the target runs the command.
+		io.WriteString(stdout, `Experimental: use saved SSH, database, and HTTP profiles through Wish.
+The Hub keeps target credentials. Every enrolled Wish key can use every
+active profile, including database and HTTP writes allowed by its credentials.
 Requires native OpenSSH (ssh on PATH). Use the Wish server's host:port
 (bracket IPv6), not the target address or the Hub web URL.
 Example client.json: {"wish_addr": "warden.example:2222"}
@@ -43,7 +57,8 @@ and opens a shell on the target, not the Hub. Omit the connection to pick
 an active profile; Escape or Ctrl-C exits the picker. On Linux servers only
 wish xssh can approve an unknown target or jump host key. It saves approvals
 in ~/.warden-wish/approved_hosts, not the administrator's known_hosts.
-Neither command forwards your agent or uses the Hub HTTP API.
+wish db and wish http use no PTY or shell. Run either with --help for details.
+No Wish command forwards your agent or uses the Hub HTTP API.
 `)
 		return 0
 	}
@@ -88,6 +103,16 @@ Neither command forwards your agent or uses the Hub HTTP API.
 }
 
 func runWishOpenSSH(request string, stdin io.Reader, stdout, stderr io.Writer, opts config.ClientOptions) (int, error) {
+	return runWishSSHProcess(context.Background(), request, stdin, stdin != nil, stdout, stderr, opts)
+}
+
+func runWishData(request string, stdin io.Reader, stdout, stderr io.Writer, opts config.ClientOptions) (int, error) {
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	return runWishSSHProcess(ctx, request, stdin, false, stdout, stderr, opts)
+}
+
+func runWishSSHProcess(ctx context.Context, request string, stdin io.Reader, pty bool, stdout, stderr io.Writer, opts config.ClientOptions) (int, error) {
 	lookupEnv := opts.LookupEnv
 	const addrEnv = "WARDEN_WISH_ADDR"
 	addr, overridden := lookupEnv(addrEnv)
@@ -135,8 +160,10 @@ func runWishOpenSSH(request string, stdin io.Reader, stdout, stderr io.Writer, o
 	knownHostsValue := "\"" + strings.NewReplacer(`\`, `\\`, `"`, `\"`, "%", "%%").Replace(knownHostsPath) + "\""
 
 	ttyArgs := []string{"-T", "-n"}
-	if stdin != nil {
+	if pty {
 		ttyArgs = []string{"-tt", "-o", "StdinNull=no"}
+	} else if stdin != nil {
+		ttyArgs = []string{"-T", "-o", "StdinNull=no"}
 	}
 	args := append(ttyArgs,
 		"-x", "-a", "-S", "none",
@@ -185,7 +212,7 @@ func runWishOpenSSH(request string, stdin io.Reader, stdout, stderr io.Writer, o
 	if err != nil {
 		return 1, fmt.Errorf("find %s on PATH: %w. Install OpenSSH and make sure %s is on PATH", sshName, err, sshName)
 	}
-	cmd := exec.Command(sshPath, args...)
+	cmd := exec.CommandContext(ctx, sshPath, args...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stderr
 	if err := cmd.Run(); err != nil {
 		var exit *exec.ExitError

@@ -693,13 +693,21 @@ func (s *Store) CreateDB(ctx context.Context, p model.DBProfile) (model.DBProfil
 }
 
 func (s *Store) GetDB(ctx context.Context, id int64) (model.DBProfile, error) {
+	return s.getDB(ctx, "d.id = ?", id)
+}
+
+func (s *Store) GetActiveDBByName(ctx context.Context, name string) (model.DBProfile, error) {
+	return s.getDB(ctx, "d.name = ? AND d.archived = 0", name)
+}
+
+func (s *Store) getDB(ctx context.Context, where string, arg any) (model.DBProfile, error) {
 	row := s.db.QueryRowContext(ctx, `
 		SELECT d.id, d.name, d.host, d.port, d.username, d.password, d.database, d.ssh_connection_id,
 		       d.group_id, COALESCE(g.name, ''), COALESCE(n.note, ''), d.archived, d.created_at, d.updated_at
 		FROM db_connections d
 		LEFT JOIN groups g ON g.id = d.group_id
 		LEFT JOIN connection_notes n ON n.connection_type='db' AND n.connection_id=d.id
-		WHERE d.id = ?`, id)
+		WHERE `+where, arg)
 
 	var p model.DBProfile
 	var password []byte
@@ -715,10 +723,10 @@ func (s *Store) GetDB(ctx context.Context, id int64) (model.DBProfile, error) {
 	}
 
 	if p.Databases, err = decodeDatabases(storedDatabases); err != nil {
-		return model.DBProfile{}, fmt.Errorf("decode databases for %d: %w", id, err)
+		return model.DBProfile{}, fmt.Errorf("decode databases for %d: %w", p.ID, err)
 	}
-	if p.Password, err = s.decryptSecret(dbAAD(id, "password"), password); err != nil {
-		return model.DBProfile{}, fmt.Errorf("decrypt password for %d: %w", id, err)
+	if p.Password, err = s.decryptSecret(dbAAD(p.ID, "password"), password); err != nil {
+		return model.DBProfile{}, fmt.Errorf("decrypt password for %d: %w", p.ID, err)
 	}
 	if p.CreatedAt, err = parseTime(createdAt); err != nil {
 		return model.DBProfile{}, fmt.Errorf("parse created_at: %w", err)

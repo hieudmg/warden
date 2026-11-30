@@ -143,22 +143,22 @@ func TestRunQueryEmptySQL(t *testing.T) {
 }
 
 func TestRunQuerySQLAtCapacityAccepted(t *testing.T) {
-	// A query of exactly maxSQLBytes must reach the server: the MySQL wire
+	// A query of exactly MaxSQLBytes must reach the server: the MySQL wire
 	// packet adds a 1-byte COM_QUERY header, so the driver's
 	// MaxAllowedPacket must exceed the input bound by one byte.
 	srv := newFakeMySQLServer(t, []string{"id"}, [][]string{{"ok"}})
-	sqlText := "SELECT " + strings.Repeat("x", maxSQLBytes-len("SELECT "))
-	if len(sqlText) != maxSQLBytes {
-		t.Fatalf("test bug: query length %d, want %d", len(sqlText), maxSQLBytes)
+	sqlText := "SELECT " + strings.Repeat("x", MaxSQLBytes-len("SELECT "))
+	if len(sqlText) != MaxSQLBytes {
+		t.Fatalf("test bug: query length %d, want %d", len(sqlText), MaxSQLBytes)
 	}
 
 	var out bytes.Buffer
 	err := RunQuery(context.Background(), directBundle(srv.addr, "dbuser", "dbpass"), sqlText, &out)
 	if err != nil {
-		t.Fatalf("RunQuery at maxSQLBytes: %v", err)
+		t.Fatalf("RunQuery at MaxSQLBytes: %v", err)
 	}
 	if got := srv.queries(); len(got) != 1 || got[0] != sqlText {
-		t.Fatalf("server queries length = %d, want the full %d-byte SQL", len(got), maxSQLBytes)
+		t.Fatalf("server queries length = %d, want the full %d-byte SQL", len(got), MaxSQLBytes)
 	}
 }
 
@@ -200,7 +200,7 @@ func TestSanitizeCellPreservesPrintable(t *testing.T) {
 
 func TestRunQuerySQLTooLarge(t *testing.T) {
 	srv := newFakeMySQLServer(t, nil, nil)
-	big := strings.Repeat("x", maxSQLBytes+1)
+	big := strings.Repeat("x", MaxSQLBytes+1)
 
 	var out bytes.Buffer
 	err := RunQuery(context.Background(), directBundle(srv.addr, "u", "p"), big, &out)

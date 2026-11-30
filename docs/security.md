@@ -13,8 +13,8 @@ proxy (for example, use a loopback bind and restrict local access, or enforce
 firewall rules on the upstream HTTP port).
 
 **Bypassing the reverse proxy gives an attacker administrator access:** they can
-enroll their own Wish key, enable the listener, and execute commands on active
-SSH profiles with server-held credentials. Direct API callers can also manage
+enroll their own Wish key, enable the listener, and use active SSH, database
+and HTTP profiles with server-held credentials. Direct API callers can also manage
 profiles, retrieve credentials through legacy transport endpoints, and invoke
 credentialed HTTP requests. Tailnet reachability alone is not web administrator
 authentication. Never allow public access to the upstream HTTP port, even
@@ -27,8 +27,8 @@ when it binds a public or wildcard address.
   data.
 - The standalone 32-byte master key must have mode `0600`.
 - The server owns the database and master key. It sends HTTP requests and, if
-  Wish is enabled, delegates SSH commands to the named target using stored
-  credentials. It does not execute those commands locally or execute SQL.
+  Wish is enabled, connects to saved databases to run SQL and delegates SSH
+  commands to their named targets. It does not start a shell on the Hub.
 - HTTP management reads (list, individual GET and write responses) return only
   metadata/presence flags. Even Basic username is encrypted and never returned.
   There is no HTTP saved-secret download or transport endpoint.
@@ -84,12 +84,16 @@ callers. Wish authenticates only with dedicated enrolled SSH public keys.
 No OS authorized-keys files, login credentials, passwords, certificates, or
 per-profile ACLs are used for Wish caller authentication.
 
-**Every enrolled key can run commands or open shells on every active SSH
-profile.** The hosted picker also shows active profile names, groups, hosts and
-ports to enrolled callers, not notes or credentials. Treat enrollment and
-private-key custody as granting that access. Revoking a key closes its existing
-Wish connections; disabling closes all of them. Disconnects close the target SSH
-session but cannot guarantee a detached target process has stopped. There is
+**Every enrolled key can use every active profile:** run commands or open
+shells on SSH targets; run SQL (including writes and DDL); and send HTTP
+requests (including writes). Target permissions are those of the saved
+credentials; Wish does not add per-profile or read-only restrictions. The
+hosted picker also shows active SSH profile names, groups, hosts and ports
+to enrolled callers, not notes or credentials. Treat enrollment and private
+key custody as granting all of that access. Revoking a key closes its existing
+Wish connections; disabling closes all of them. Disconnects cancel hosted
+operations and release connections but cannot guarantee a detached target
+process stopped or that a database or HTTP write did not take effect. There is
 no Hub shell or Hub PTY, agent forwarding, arbitrary TCP forwarding, or
 subsystem access. Only the target provides a PTY for `wish xssh`. Stored
 jump routes are still used; neither the caller's nor the Hub's agent is
@@ -104,9 +108,10 @@ enforces strict verification against this one file and the label from
 the configured Wish address (`WARDEN_WISH_ADDR` or `wish_addr` in
 `client.json`). It does not take host trust from SSH config, global files,
 DNS, host-key commands, GSSAPI key exchange, or an existing multiplexed
-connection. Outbound host trust is separate. Both Wish commands read the
-administrator's service-account `~/.ssh/known_hosts`. Wish never creates,
-edits or replaces that file. On Linux, both also check the service account's
+connection. Outbound SSH host trust is separate. Wish SSH commands and the
+configured SSH tunnels used by `wish db` read the administrator's service-account
+`~/.ssh/known_hosts`. Wish never creates, edits or replaces that file. On Linux,
+they also check the service account's
 `~/.warden-wish/approved_hosts`. An absent source is not a veto, but an
 unreadable or malformed present source is. A source that disagrees with the
 presented key vetoes it, even across algorithms. A key allowed by the Warden
@@ -119,7 +124,7 @@ On Linux, `wish xssh` can offer an authenticated caller approval of an
 accepting: approving an attacker's key can expose stored credentials to
 that host. Manual verified pins avoid first-use risk. The Hub writes the
 accepted exact endpoint and key **before** SSH authentication to that hop.
-`wish ssh` never prompts or writes pins.
+`wish ssh` and `wish db` never prompt or write pins.
 
 The Warden directory is service-account-owned (0700); the approval file
 and stable `approved_hosts.lock` sidecar are also service-account-owned
@@ -139,8 +144,17 @@ approval file is not used. This does not limit clients on other platforms.
 The interactive setup timeout disconnects a stalled caller, including one
 that is not reading the host-key prompt. It does not limit an established
 shell. No terminal input, output or prompt response is recorded in the Hub
-audit log. Legacy tools and transport endpoints are unchanged; the Wish
-client never receives a target credential bundle.
+audit log. SQL, HTTP paths and bodies, and credentials are not written to
+Wish logs. Wish HTTP records the resource ID, caller fingerprint, and safely
+classified outcome using the HTTP proxy audit. It inherits the saved origin,
+auth, TLS and no-redirect policy. The data commands admit up to eight
+concurrent operations and bound frame reads and result delivery. DB setup
+has a timeout, but authenticated queries have no fixed execution deadline.
+The Hub caps result sets per statement, including status-only results, and
+does not collect rows. Legacy
+tools and transport endpoints are unchanged; Wish does not send a target
+credential bundle. Query results and upstream response bodies can themselves
+contain sensitive data; treat the caller's output accordingly.
 
 ## SSH host keys (legacy commands)
 

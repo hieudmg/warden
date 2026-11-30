@@ -1,4 +1,4 @@
-// Package wishwire defines the one-shot Wish SSH exec request.
+// Package wishwire defines Wish SSH exec requests and data frames.
 package wishwire
 
 import (
