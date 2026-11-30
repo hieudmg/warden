@@ -128,6 +128,22 @@ func TestHelpAudiencesUseOutputConsole(t *testing.T) {
 	}
 }
 
+func TestWishSSHHelpDescribesAuthenticationOffline(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"wish", "ssh", "--help"}, &stdout, &stderr, func(name string) (string, bool) {
+		t.Fatalf("Wish help looked up %s", name)
+		return "", false
+	})
+	if code != 0 || stderr.Len() != 0 {
+		t.Fatalf("exit=%d stderr=%q", code, &stderr)
+	}
+	for _, want := range []string{"WARDEN_WISH_ADDR", "WARDEN_WISH_CLIENT_KNOWN_HOSTS", "OpenSSH agent", "SSH_AUTH_SOCK", "WARDEN_WISH_CLIENT_KEY overrides", "No shell session, forwarding"} {
+		if !strings.Contains(stdout.String(), want) {
+			t.Errorf("Wish help missing %q: %s", want, &stdout)
+		}
+	}
+}
+
 // Help must be usable offline, even when the configured API or config is invalid.
 func TestClientHelpGuidesConsumers(t *testing.T) {
 	tests := []struct {
