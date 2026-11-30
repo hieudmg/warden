@@ -1,8 +1,8 @@
 # Deploying warden-server as a systemd service
 
 `warden-server` is the Linux-only management API + embedded web UI. It runs
-as a dedicated non-root user and binds loopback or a tailnet address. The
-cross-platform `warden` client never runs as a service.
+as a dedicated non-root user; this guide uses a loopback bind by default.
+The cross-platform `warden` client never runs as a service.
 
 ## 1. Build and install the binary
 
@@ -90,16 +90,17 @@ routes. Tailnet membership, ACLs, or proxy forwarding alone do not replace
 that authentication.
 
 Keep HTTP on loopback for a local proxy and restrict local access, or firewall
-the upstream so that only the authenticated proxy can reach it. Never bind
-HTTP publicly or let a client bypass the proxy. Direct HTTP clients can read
-legacy credentials and can enroll their own keys, enable Wish, and run
-commands on active SSH profiles using server-held credentials.
+the upstream so that only the authenticating proxy can reach it. Never let a
+client bypass the proxy. Direct HTTP clients can read legacy credentials and
+can enroll their own keys, enable Wish, and run commands on active SSH
+profiles using server-held credentials.
 
-Wish itself is optional, uses a separate restricted TCP port, and
-authenticates with enrolled caller keys. Restrict its network access
-separately. For targets and jumps, provision verified pins in the service
-account's `/var/lib/warden/.ssh/known_hosts` and ensure its `HOME` points to
-`/var/lib/warden` under systemd. See [Security](../../docs/security.md).
+Wish is optional and inherits the HTTP bind host, including public or
+wildcard addresses, on a separate TCP port. You are responsible for firewalling
+both listeners. Restrict the Wish port to intended callers; it authenticates
+with enrolled caller keys. For targets and jumps, provision verified pins in
+`/var/lib/warden/.ssh/known_hosts` and ensure the service account's `HOME`
+points to `/var/lib/warden` under systemd. See [Security](../../docs/security.md).
 
 ## 7. Backup and restore
 

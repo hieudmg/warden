@@ -84,6 +84,14 @@ func TestLoadServerRejectsInvalidListenAddr(t *testing.T) {
 	}
 }
 
+func TestValidateListenAddrRejectsEmptyHost(t *testing.T) {
+	t.Parallel()
+
+	if err := validateListenAddr(":8080"); err == nil {
+		t.Fatal("validateListenAddr accepted an empty bind host")
+	}
+}
+
 func TestValidateListenAddrAllowsLoopbackAndTailscaleHosts(t *testing.T) {
 	t.Parallel()
 

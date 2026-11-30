@@ -18,7 +18,6 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"warden/internal/config"
 	"warden/internal/model"
 	"warden/internal/server/profiles"
 	"warden/internal/store"
@@ -62,11 +61,6 @@ type Manager struct {
 func NewManager(ctx context.Context, s *store.Store, httpAddr string) *Manager {
 	host, httpPort, _ := net.SplitHostPort(httpAddr)
 	port, _ := strconv.Atoi(httpPort)
-	if config.IsUnsafeListenAddr(httpAddr) {
-		host = ""
-	} else if strings.EqualFold(host, "localhost") {
-		host = "127.0.0.1"
-	}
 	m := &Manager{store: s, resolveSSHBundle: profiles.NewResolver(s).ResolveSSHBundle, host: host, httpPort: port}
 	authority, err := s.AcquireWishAuthority(ctx)
 	if err != nil {
@@ -177,7 +171,7 @@ func (m *Manager) address(port int) string {
 func (m *Manager) prepareListener(cfg store.WishSettings) (*listener, error) {
 	addr := m.address(cfg.Port)
 	if addr == "" {
-		return nil, fmt.Errorf("%w: Wish requires a loopback or Tailscale server bind", store.ErrValidation)
+		return nil, fmt.Errorf("%w: Wish requires a non-empty HTTP bind host", store.ErrValidation)
 	}
 	if cfg.Port == m.httpPort {
 		return nil, fmt.Errorf("%w: Wish cannot use the HTTP server's port", errConflict)

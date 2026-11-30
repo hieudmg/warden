@@ -119,6 +119,9 @@ func TestWishSSHLoopback(t *testing.T) {
 	}
 	enroll("Duplicate", string(ssh.MarshalAuthorizedKey(caller.PublicKey())), http.StatusConflict)
 	enroll("Second", string(ssh.MarshalAuthorizedKey(otherCaller.PublicKey())), http.StatusCreated)
+	_, httpPortRaw, _ := net.SplitHostPort(httpAddr)
+	httpPort, _ := strconv.Atoi(httpPortRaw)
+	update(true, httpPort, http.StatusConflict)
 	settings = update(true, portNum, http.StatusOK)
 	if !settings.Enabled || !settings.Listening || settings.Address != addr || len(settings.Keys) != 2 {
 		t.Fatalf("enabled wish: %+v", settings)
@@ -267,7 +270,7 @@ func TestWishSSHLoopback(t *testing.T) {
 		conflictURL := "http://" + addr + "/api/v1/settings/wish"
 		waitForWishHTTP(t, log, conflictURL)
 		state := requestWishSettings(t, http.MethodGet, conflictURL, nil, http.StatusOK)
-		if !state.Enabled || state.Listening || state.Port != portNum || state.ListenerError == "" {
+		if !state.Enabled || state.Listening || state.Port != portNum || !strings.Contains(state.ListenerError, "Wish cannot use the HTTP server's port") {
 			t.Fatalf("startup bind conflict lost settings or reached Wish: %+v", state)
 		}
 		stop()

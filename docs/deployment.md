@@ -104,14 +104,15 @@ Authenticate web administrators at a trusted reverse proxy and prevent
 direct access to Warden's HTTP port. The web UI and API do not authenticate
 users; bypassing the proxy lets callers enroll Wish keys and run SSH commands
 with stored credentials. Keep HTTP on loopback when the proxy is local, or
-restrict the upstream port to the proxy with firewall rules. Never use a
-public bind.
+restrict the upstream port to the proxy with firewall rules. You are
+responsible for firewalling both listeners, especially when the configured host
+is public or a wildcard.
 
-If enabled, Wish uses a separate restricted TCP port on the same host address;
-only enrolled SSH keys can authenticate to that port. HTTP requests from saved
-profiles can reach any configured origin, including private/loopback hosts.
-Review egress separately. Plain HTTP sends credentials in cleartext;
-HTTPS verifies certificates. See [Security](security.md).
+If enabled, Wish inherits the HTTP bind host and uses a separate TCP port.
+Restrict that port to intended callers; only enrolled SSH keys can authenticate.
+HTTP requests from saved profiles can reach any configured origin, including
+private/loopback hosts. Review egress separately. Plain HTTP sends credentials
+in cleartext; HTTPS verifies certificates. See [Security](security.md).
 
 ## Backup and restore
 

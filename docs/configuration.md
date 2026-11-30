@@ -47,8 +47,10 @@ default directory.
 
 Fields:
 
-- `listen_addr` — `host:port`; host must be `localhost`, loopback, or a
-  Tailscale address (`100.64.0.0/10` or Tailscale IPv6 range).
+- `listen_addr` — non-empty `host:port`, with a port from 1 to 65535. The host
+  can be a hostname or an IP address (bracket IPv6 literals). Wildcards
+  `0.0.0.0` and `[::]` are accepted; an empty host such as `:8080` is not.
+  Prefer loopback for a local reverse proxy.
 - `db_path` — SQLite database path.
 - `master_key_path` — path to exactly 32 raw random bytes with mode `0600`.
 - `static_fs` — optional external frontend directory for development; empty
@@ -103,11 +105,12 @@ enrolled key is required to enable Wish; disable it before revoking the last key
 
 The port and keys persist in the server database. **Apply** takes effect without
 a restart; a bind failure leaves the previous settings and listener intact.
-Changing the active port disconnects callers. The bind host follows the HTTP
-server's restricted loopback or Tailscale address (`localhost` uses
-`127.0.0.1`); Wish refuses wildcard/public HTTP bind hosts. Restrict direct HTTP
-access and authenticate web administrators at your reverse proxy. See
-[Security](security.md#trust-boundary).
+Changing the active port disconnects callers. Wish uses the configured HTTP
+bind host as-is, including wildcard, public and private addresses, hostnames,
+and IPv6. It must use a different TCP port than HTTP. You are responsible for
+firewalling both listeners: block direct HTTP access except from your
+authenticating reverse proxy, and restrict the Wish port to intended callers.
+See [Security](security.md#trust-boundary).
 
 At first enable, Warden generates a separate, persistent Wish host key. Its
 private part is encrypted in the database; the UI displays only the public key
