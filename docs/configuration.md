@@ -7,25 +7,31 @@ strict JSON: unknown fields and trailing data are rejected.
 
 Default config path:
 
-- Linux/macOS: `$XDG_CONFIG_HOME/warden/client.json`, or
+- Linux: `$XDG_CONFIG_HOME/warden/client.json`, or
   `$HOME/.config/warden/client.json`
+- macOS: `$HOME/Library/Application Support/warden/client.json`
 - Windows: `%APPDATA%\warden\client.json`
 
 ```json
 {
   "api_base_url": "http://127.0.0.1:8080",
-  "timeout": "30s"
+  "timeout": "30s",
+  "wish_addr": "warden.example:2222"
 }
 ```
 
 `api_base_url` accepts only `http` or `https` URLs without query strings or
 fragments. `timeout` uses Go duration syntax and must be positive.
+`wish_addr` is optional and used only by [Wish commands](cli.md#wish-ssh-commands-experimental).
+It is the Wish server's `host:port` (bracket IPv6, e.g. `[2001:db8::1]:2222`),
+not a target address or the Hub web URL.
 
-Environment overrides:
-
-- `WARDEN_CLIENT_CONFIG`
-- `WARDEN_CLIENT_API_BASE_URL`
-- `WARDEN_CLIENT_TIMEOUT`
+The client file is selected by `--config`, then `WARDEN_CLIENT_CONFIG`,
+then the default path. The default file may be absent; an explicitly
+selected file must exist when read. `WARDEN_CLIENT_API_BASE_URL` and
+`WARDEN_CLIENT_TIMEOUT` override the corresponding HTTP client settings.
+For Wish, `WARDEN_WISH_ADDR`, if set, takes precedence and skips file
+loading; a blank or invalid override does not fall back to the file.
 
 Client config contains no credentials and never reads server database or
 master-key paths.
@@ -148,9 +154,15 @@ Server installer defaults:
 └── warden-server.service
 ```
 
-It preserves `warden.db` and `master.key` when rerun. The client installer
-preserves its existing timeout and changes only the endpoint selected at the
-prompt.
+It preserves `warden.db` and `master.key` when rerun. The Linux client
+installer rewrites its config with the selected API endpoint and existing
+timeout. If rerunning it, back up and restore any `wish_addr` you added to
+that file.
+
+Warden accepts a `client.json` containing only `wish_addr`, but the Windows
+client installer cannot add a missing `api_base_url` to an existing config.
+Add `api_base_url` with your Warden API URL before rerunning the installer.
+The installer updates that field and preserves the other fields.
 
 ## Master key
 

@@ -13,17 +13,23 @@ import (
 	"strings"
 
 	clientssh "warden/internal/client/ssh"
+	"warden/internal/config"
 	"warden/internal/wishwire"
 )
 
-func runWish(args []string, stdout, stderr io.Writer, lookupEnv func(string) (string, bool), mode outputMode) int {
+func runWish(args []string, stdout, stderr io.Writer, opts config.ClientOptions, mode outputMode) int {
 	const usage = "usage: warden wish ssh <connection> <command>\n       warden wish xssh [connection]"
 	if len(args) == 0 || (len(args) == 1 && isHelp(args[0])) ||
 		(len(args) == 2 && (args[0] == "ssh" || args[0] == "xssh") && isHelp(args[1])) {
 		fmt.Fprintln(stdout, usage)
 		io.WriteString(stdout, `Experimental: run one quoted command on the named target through Wish.
 The Hub keeps target credentials. Only the target runs the command.
-Requires native OpenSSH (ssh on PATH). Set WARDEN_WISH_ADDR (host:port).
+Requires native OpenSSH (ssh on PATH). Use the Wish server's host:port
+(bracket IPv6), not the target address or the Hub web URL.
+Example client.json: {"wish_addr": "warden.example:2222"}
+WARDEN_WISH_ADDR overrides wish_addr when set, without reading client.json.
+Otherwise the file is selected by --config (before wish), then
+WARDEN_CLIENT_CONFIG, then the default client.json.
 Pin the verified Wish key for that address in ~/.ssh/known_hosts
 (%USERPROFILE%\.ssh\known_hosts on Windows).
 WARDEN_WISH_CLIENT_KNOWN_HOSTS overrides the default with a single file.
@@ -59,7 +65,7 @@ Neither command forwards your agent or uses the Hub HTTP API.
 			fmt.Fprintf(stderr, "wish xssh: %v\n", err)
 			return 2
 		}
-		code, err := runWishOpenSSH(request, os.Stdin, stdout, stderr, lookupEnv)
+		code, err := runWishOpenSSH(request, os.Stdin, stdout, stderr, opts)
 		if err != nil {
 			fmt.Fprintf(stderr, "wish xssh: %v\n", err)
 		}
@@ -74,23 +80,33 @@ Neither command forwards your agent or uses the Hub HTTP API.
 		fmt.Fprintf(stderr, "wish ssh: %v\n", err)
 		return 2
 	}
-	code, err := runWishOpenSSH(request, nil, stdout, stderr, lookupEnv)
+	code, err := runWishOpenSSH(request, nil, stdout, stderr, opts)
 	if err != nil {
 		fmt.Fprintf(stderr, "wish ssh: %v\n", err)
 	}
 	return code
 }
 
-func runWishOpenSSH(request string, stdin io.Reader, stdout, stderr io.Writer, lookupEnv func(string) (string, bool)) (int, error) {
-	addr, _ := lookupEnv("WARDEN_WISH_ADDR")
-	addr = strings.TrimSpace(addr)
-	if addr == "" {
-		return 1, fmt.Errorf("WARDEN_WISH_ADDR must be set")
+func runWishOpenSSH(request string, stdin io.Reader, stdout, stderr io.Writer, opts config.ClientOptions) (int, error) {
+	lookupEnv := opts.LookupEnv
+	const addrEnv = "WARDEN_WISH_ADDR"
+	addr, overridden := lookupEnv(addrEnv)
+	setting := addrEnv
+	if !overridden {
+		var err error
+		addr, err = config.LoadWishAddr(opts)
+		if err != nil {
+			return 1, err
+		}
+		if addr == "" {
+			return 1, fmt.Errorf("set wish_addr in client.json or set %s to the Wish server's host:port", addrEnv)
+		}
+		setting = "wish_addr"
 	}
-	host, port, err := net.SplitHostPort(addr)
+	host, port, err := net.SplitHostPort(strings.TrimSpace(addr))
 	n, nErr := strconv.Atoi(port)
 	if err != nil || !validWishSSHHost(host) || nErr != nil || n < 1 || n > 65535 {
-		return 1, fmt.Errorf("WARDEN_WISH_ADDR must be a hostname or IP address with port 1–65535 (use brackets for IPv6)")
+		return 1, fmt.Errorf("%s must be a hostname or IP address with port 1–65535 (use brackets for IPv6)", setting)
 	}
 	port = strconv.Itoa(n)
 	// Bind trust to the supplied address, even if SSH config maps it to a

@@ -101,7 +101,8 @@ fingerprint from a trusted administrator. If set,
 `WARDEN_WISH_CLIENT_KNOWN_HOSTS` selects a single file instead, with no
 fallback to the default. The caller uses native OpenSSH, but for Wish it
 enforces strict verification against this one file and the label from
-`WARDEN_WISH_ADDR`. It does not take host trust from SSH config, global files,
+the configured Wish address (`WARDEN_WISH_ADDR` or `wish_addr` in
+`client.json`). It does not take host trust from SSH config, global files,
 DNS, host-key commands, GSSAPI key exchange, or an existing multiplexed
 connection. Outbound host trust is separate. Both Wish commands read the
 administrator's service-account `~/.ssh/known_hosts`. Wish never creates,
