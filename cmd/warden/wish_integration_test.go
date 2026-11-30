@@ -131,7 +131,9 @@ func TestWishSSHLoopback(t *testing.T) {
 	if err != nil || settings.HostKeyFingerprint != ssh.FingerprintSHA256(wishHost) {
 		t.Fatalf("invalid published Wish host identity: %+v (%v)", settings, err)
 	}
-	clientKnown := wishTestFile(t, dir, "wish", []byte(knownhosts.Line([]string{addr}, wishHost)+"\n"))
+	wishHostEntry := []byte(knownhosts.Line([]string{addr}, wishHost) + "\n")
+	clientKnown := wishTestFile(t, dir, "wish", wishHostEntry)
+	clientHome := t.TempDir()
 	occupied, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -143,18 +145,12 @@ func TestWishSSHLoopback(t *testing.T) {
 	if state := requestWishSettings(t, http.MethodGet, settingsURL, nil, http.StatusOK); !state.Listening || state.Port != portNum || state.Address != addr {
 		t.Fatalf("bind failure replaced settings: %+v", state)
 	}
-	invoke := func(key *string, pins, name, command string, agentSocket ...string) (int, string, string) {
+	invokeWithEnv := func(home, name, command string, settings ...string) (int, string, string) {
 		t.Helper()
 		short, stop := context.WithTimeout(ctx, 5*time.Second)
 		defer stop()
-		env := []string{"WARDEN_WISH_ADDR=" + addr, "WARDEN_WISH_CLIENT_KNOWN_HOSTS=" + pins, "WARDEN_CLIENT_CONFIG=/must-not-be-read"}
-		if key != nil {
-			env = append(env, "WARDEN_WISH_CLIENT_KEY="+*key)
-		}
-		if len(agentSocket) != 0 {
-			env = append(env, "SSH_AUTH_SOCK="+agentSocket[0])
-		}
-		cmd := newWishProcess(short, clientBin, env, "wish", "ssh", name, command)
+		env := []string{"HOME=" + home, "USERPROFILE=" + home, "WARDEN_WISH_ADDR=" + addr}
+		cmd := newWishProcess(short, clientBin, append(env, settings...), "wish", "ssh", name, command)
 		var stdout, stderr bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &stdout, &stderr
 		status := 0
@@ -167,6 +163,92 @@ func TestWishSSHLoopback(t *testing.T) {
 		}
 		return status, stdout.String(), stderr.String()
 	}
+	invoke := func(key *string, pins, name, command string, agentSocket ...string) (int, string, string) {
+		t.Helper()
+		env := []string{"WARDEN_WISH_CLIENT_KNOWN_HOSTS=" + pins, "WARDEN_CLIENT_CONFIG=/must-not-be-read"}
+		if key != nil {
+			env = append(env, "WARDEN_WISH_CLIENT_KEY="+*key)
+		}
+		if len(agentSocket) != 0 {
+			env = append(env, "SSH_AUTH_SOCK="+agentSocket[0])
+		}
+		return invokeWithEnv(clientHome, name, command, env...)
+	}
+
+	t.Run("Wish caller known_hosts", func(t *testing.T) {
+		enrolled := startWishSSHAgent(t, callerPath)
+		const command = "known_hosts trust fixture"
+		for _, tc := range []struct {
+			name        string
+			defaultKeys []byte // nil means no default file
+			override    *string
+			noHome      bool
+			wantError   string
+		}{
+			{name: "address only with trusted default", defaultKeys: wishHostEntry},
+			{name: "changed default key", defaultKeys: wishKnownHost(addr, targetKey), wantError: "knownhosts: key mismatch"},
+			{name: "unknown default key", defaultKeys: []byte{}, wantError: "knownhosts: key is unknown"},
+			{name: "missing default file", wantError: "load Wish known_hosts"},
+			{name: "home unavailable", noHome: true, wantError: "cannot determine Wish known_hosts path"},
+			{name: "trusted override replaces wrong default", defaultKeys: wishKnownHost(addr, targetKey), override: &clientKnown},
+			{name: "trusted override works without home", noHome: true, override: &clientKnown},
+			{name: "wrong override never falls back", defaultKeys: wishHostEntry, override: &wrongPin, wantError: "knownhosts: key mismatch"},
+			{name: "untrusted override never falls back", defaultKeys: wishHostEntry, override: &unknownPin, wantError: "knownhosts: key is unknown"},
+			{name: "missing override never falls back", defaultKeys: wishHostEntry, override: new(filepath.Join(dir, "missing")), wantError: "load Wish known_hosts"},
+			{name: "blank override never falls back", defaultKeys: wishHostEntry, override: new(""), wantError: "WARDEN_WISH_CLIENT_KNOWN_HOSTS is set but blank"},
+			{name: "whitespace override never falls back", defaultKeys: wishHostEntry, override: new(" \t "), wantError: "WARDEN_WISH_CLIENT_KNOWN_HOSTS is set but blank"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				home := t.TempDir()
+				sshDir := filepath.Join(home, ".ssh")
+				defaultPath := filepath.Join(sshDir, "known_hosts")
+				if tc.defaultKeys != nil {
+					if err := os.Mkdir(sshDir, 0700); err != nil {
+						t.Fatal(err)
+					}
+					wishTestFile(t, sshDir, "known_hosts", tc.defaultKeys)
+				}
+				if tc.noHome {
+					home = ""
+				}
+				env := []string{"SSH_AUTH_SOCK=" + enrolled}
+				if tc.override != nil {
+					env = append(env, "WARDEN_WISH_CLIENT_KNOWN_HOSTS="+*tc.override)
+				}
+				code, stdout, stderr := invokeWithEnv(home, "example", command, env...)
+				if tc.wantError != "" {
+					if code != 1 || stdout != "" || !strings.Contains(stderr, tc.wantError) {
+						t.Errorf("exit=%d stdout=%q stderr=%q; want exit 1 and %q", code, stdout, stderr, tc.wantError)
+					}
+					select {
+					case got := <-commands:
+						t.Errorf("rejected host trust executed target command %q", got)
+					default:
+					}
+				} else {
+					if code != 0 || stdout != "target stdout\n" || stderr != "target stderr\n" {
+						t.Errorf("exit=%d stdout=%q stderr=%q; want success and separate target streams", code, stdout, stderr)
+					}
+					select {
+					case got := <-commands:
+						if got != command {
+							t.Errorf("target received %q, want %q", got, command)
+						}
+					default:
+						t.Error("target received no command")
+					}
+				}
+				got, err := os.ReadFile(defaultPath)
+				if tc.defaultKeys == nil {
+					if !errors.Is(err, os.ErrNotExist) {
+						t.Errorf("default known_hosts should not be created: %v", err)
+					}
+				} else if err != nil || !bytes.Equal(got, tc.defaultKeys) {
+					t.Errorf("default known_hosts should remain unchanged: contents=%q, error=%v", got, err)
+				}
+			})
+		}
+	})
 
 	t.Run("both authorized keys get exact command output and status", func(t *testing.T) {
 		for _, tc := range []struct {
@@ -680,7 +762,9 @@ func buildWishBinaries(ctx context.Context, t *testing.T, dir string) (string, s
 func newWishProcess(ctx context.Context, exe string, settings []string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, exe, args...)
 	for _, e := range os.Environ() {
-		if !strings.HasPrefix(e, "WARDEN_") && !strings.HasPrefix(e, "SSH_AUTH_SOCK=") {
+		key, _, _ := strings.Cut(e, "=")
+		key = strings.ToUpper(key) // Windows environment variable names are case-insensitive.
+		if !strings.HasPrefix(key, "WARDEN_") && key != "SSH_AUTH_SOCK" {
 			cmd.Env = append(cmd.Env, e)
 		}
 	}

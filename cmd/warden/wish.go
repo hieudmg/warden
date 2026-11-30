@@ -14,6 +14,7 @@ import (
 	"golang.org/x/crypto/ssh/agent"
 	"golang.org/x/crypto/ssh/knownhosts"
 
+	clientssh "warden/internal/client/ssh"
 	"warden/internal/wishwire"
 )
 
@@ -22,15 +23,20 @@ func runWish(args []string, stdout, stderr io.Writer, lookupEnv func(string) (st
 	if len(args) == 0 || (len(args) == 1 && isHelp(args[0])) ||
 		(len(args) == 2 && args[0] == "ssh" && isHelp(args[1])) {
 		fmt.Fprintln(stdout, usage)
-		fmt.Fprintln(stdout, `Experimental: run one quoted command on the named target through Wish.
+		io.WriteString(stdout, `Experimental: run one quoted command on the named target through Wish.
 The Hub keeps target credentials. Only the target runs the command.
-Set WARDEN_WISH_ADDR (host:port) and WARDEN_WISH_CLIENT_KNOWN_HOSTS (verified Wish host keys).
+Set WARDEN_WISH_ADDR (host:port). Pin the verified Wish host key in
+~/.ssh/known_hosts (%USERPROFILE%\.ssh\known_hosts on Windows).
+WARDEN_WISH_CLIENT_KNOWN_HOSTS overrides the default with a single file.
+A blank override is an error. Unknown or changed keys are rejected without
+prompting or writing to known_hosts.
 Load an enrolled key into your local OpenSSH agent (SSH_AUTH_SOCK, or the native
 OpenSSH service on Windows). WARDEN_WISH_CLIENT_KEY overrides the agent with an
 unencrypted private key file. Unset it to use the agent. A blank value or an
 invalid key file is an error, not a fallback to the agent.
 Separate stdout, stderr, and the remote exit status are preserved.
-No shell session, forwarding, or Hub HTTP API access is used.`)
+No shell session, forwarding, or Hub HTTP API access is used.
+`)
 		return 0
 	}
 	if len(args) != 3 || args[0] != "ssh" {
@@ -55,17 +61,24 @@ func runWishExec(request string, stdout, stderr io.Writer, lookupEnv func(string
 	if addr == "" {
 		return 1, fmt.Errorf("WARDEN_WISH_ADDR must be set")
 	}
-	pins, _ := lookupEnv("WARDEN_WISH_CLIENT_KNOWN_HOSTS")
-	pins = strings.TrimSpace(pins)
-	if pins == "" {
-		return 1, fmt.Errorf("WARDEN_WISH_CLIENT_KNOWN_HOSTS must be set")
-	}
 	host, port, err := net.SplitHostPort(addr)
 	n, nErr := strconv.Atoi(port)
 	if err != nil || host == "" || nErr != nil || n < 1 || n > 65535 {
 		return 1, fmt.Errorf("WARDEN_WISH_ADDR must be a host:port with port 1–65535")
 	}
-	verify, err := knownhosts.New(pins)
+	knownHostsPath, knownHostsSet := lookupEnv("WARDEN_WISH_CLIENT_KNOWN_HOSTS")
+	if knownHostsSet {
+		knownHostsPath = strings.TrimSpace(knownHostsPath)
+		if knownHostsPath == "" {
+			return 1, fmt.Errorf("WARDEN_WISH_CLIENT_KNOWN_HOSTS is set but blank; provide a path or unset it to use the default known_hosts file")
+		}
+	} else {
+		knownHostsPath = clientssh.DefaultKnownHostsPath()
+		if knownHostsPath == "" {
+			return 1, fmt.Errorf("cannot determine Wish known_hosts path; set WARDEN_WISH_CLIENT_KNOWN_HOSTS or configure your home directory")
+		}
+	}
+	verify, err := knownhosts.New(knownHostsPath)
 	if err != nil {
 		return 1, fmt.Errorf("load Wish known_hosts: %w", err)
 	}
