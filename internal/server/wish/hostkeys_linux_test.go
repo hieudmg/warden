@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -18,6 +19,167 @@ import (
 	"golang.org/x/crypto/ssh/knownhosts"
 	"golang.org/x/sys/unix"
 )
+
+func TestWishHostTrustReadsManualPinInSearchOnlyHome(t *testing.T) {
+	trust := testHostTrust(t)
+	key, _ := wishTestSigner(t)
+	writeTrustFixture(t, trust.manualFile, knownhosts.Line([]string{sharedWishHost}, key.PublicKey())+"\n")
+	home := filepath.Dir(trust.approvedDir)
+	if err := os.Chmod(home, 0100); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(home, 0700) })
+	if dir, err := os.Open(home); err == nil {
+		_ = dir.Close()
+		t.Skip("credentials bypass home read permission; run unprivileged")
+	} else if !errors.Is(err, os.ErrPermission) {
+		t.Fatal(err)
+	}
+	if _, err := os.ReadFile(trust.manualFile); err != nil {
+		t.Fatalf("fixture manual pin must be reachable through searchable home: %v", err)
+	}
+	remote := &net.TCPAddr{Port: 2222}
+	if err := trust.verify(t.Context(), sharedWishHost, remote, key.PublicKey()); err != nil {
+		t.Fatalf("readable manual pin rejected with no managed directory: %v", err)
+	}
+	if err := trust.saveApprovedPin(t.Context(), "new-target:22", remote, key.PublicKey(), (*os.File).Sync); !errors.Is(err, errHostKeyStore) {
+		t.Fatalf("read-side traversal weakened writer checks: %v", err)
+	}
+	if _, err := os.Lstat(trust.approvedDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("managed directory was created: %v", err)
+	}
+}
+
+func TestWishApprovedPinsStrictVerificationSpanningAtomicRename(t *testing.T) {
+	trust := testHostTrust(t)
+	common, _ := wishTestSigner(t)
+	added, _ := wishTestSigner(t)
+	const otherHost = "other-target:22"
+	remote := &net.TCPAddr{Port: 2222}
+	if err := trust.saveApprovedPin(t.Context(), sharedWishHost, remote, common.PublicKey(), (*os.File).Sync); err != nil {
+		t.Fatal(err)
+	}
+	store, err := openApprovedStore(trust.approvedDir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.close()
+	attempts := 0
+	pins, err := store.readSnapshot(t.Context(), func(r io.Reader) (approvedHostPins, error) {
+		attempts++
+		if attempts == 1 {
+			// The reader has an open snapshot. A real, unrelated
+			// approval atomically replaces its name before validation.
+			if err := trust.saveApprovedPin(t.Context(), otherHost, remote, added.PublicKey(), (*os.File).Sync); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return parseApprovedPins(r)
+	})
+	if err != nil {
+		t.Fatalf("safe atomic approval interrupted a strict read: %v", err)
+	}
+	if err := trust.verifyHostKey(pins, sharedWishHost, remote, common.PublicKey()); err != nil {
+		t.Fatalf("common pin must remain usable after replacement: %v", err)
+	}
+	if err := trust.verifyHostKey(pins, otherHost, remote, added.PublicKey()); err != nil {
+		t.Fatalf("strict reader did not use the replacement: %v", err)
+	}
+}
+
+func TestWishApprovedPinsStrictReadRejectsUnusableReplacement(t *testing.T) {
+	for _, kind := range []string{"malformed", "non-private", "removed"} {
+		t.Run(kind, func(t *testing.T) {
+			trust := testHostTrust(t)
+			key, _ := wishTestSigner(t)
+			path := filepath.Join(trust.approvedDir, approvedPinName)
+			writeTrustFixture(t, path, approvedFixture(key.PublicKey()))
+			store, err := openApprovedStore(trust.approvedDir, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer store.close()
+			attempts := 0
+			_, err = store.readSnapshot(t.Context(), func(r io.Reader) (approvedHostPins, error) {
+				attempts++
+				if attempts == 1 {
+					if kind == "removed" {
+						if err := os.Remove(path); err != nil {
+							t.Fatal(err)
+						}
+					} else {
+						replacement := filepath.Join(trust.approvedDir, ".replacement")
+						data, mode := approvedFixture(key.PublicKey()), os.FileMode(0644)
+						if kind == "malformed" {
+							data, mode = "malformed\n", 0600
+						}
+						if err := os.WriteFile(replacement, []byte(data), mode); err != nil {
+							t.Fatal(err)
+						}
+						if err := os.Rename(replacement, path); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+				return parseApprovedPins(r)
+			})
+			if !errors.Is(err, errHostKeyStore) {
+				t.Fatalf("strict reader accepted stale or unusable snapshot: %v", err)
+			}
+			wantParses := 1
+			if kind == "malformed" {
+				wantParses = 2 // Private replacement still needs validation.
+			}
+			if attempts != wantParses {
+				t.Fatalf("strict reader parsed %d snapshots, want %d", attempts, wantParses)
+			}
+		})
+	}
+}
+
+func TestWishApprovedPinsStrictReadRetryCancellationAndBound(t *testing.T) {
+	for _, canceled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("canceled=%v", canceled), func(t *testing.T) {
+			trust := testHostTrust(t)
+			key, _ := wishTestSigner(t)
+			path := filepath.Join(trust.approvedDir, approvedPinName)
+			data := approvedFixture(key.PublicKey())
+			writeTrustFixture(t, path, data)
+			store, err := openApprovedStore(trust.approvedDir, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer store.close()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			attempts := 0
+			_, err = store.readSnapshot(ctx, func(r io.Reader) (approvedHostPins, error) {
+				attempts++
+				if attempts > 10 {
+					t.Fatal("strict reader is not bounded during repeated replacements")
+				}
+				tmp := filepath.Join(trust.approvedDir, ".replacement")
+				if err := os.WriteFile(tmp, []byte(data), 0600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Rename(tmp, path); err != nil {
+					t.Fatal(err)
+				}
+				if canceled {
+					cancel()
+				}
+				return parseApprovedPins(r)
+			})
+			if canceled {
+				if !errors.Is(err, context.Canceled) || attempts != 1 {
+					t.Fatalf("strict reader did not stop after cancellation: parses=%d err=%v", attempts, err)
+				}
+			} else if !errors.Is(err, errHostKeyStore) || attempts < 2 {
+				t.Fatalf("strict reader did not retry and fail closed: parses=%d err=%v", attempts, err)
+			}
+		})
+	}
+}
 
 func TestWishApprovedPinsFailedSyncIsInvisibleToStrictReaders(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -62,10 +224,10 @@ func TestWishApprovedPinsFailedSyncIsInvisibleToStrictReaders(t *testing.T) {
 
 	strictCheck := func(phase string) {
 		t.Helper()
-		if err := trust.verify(oldHost, remote, old.PublicKey()); err != nil {
+		if err := trust.verify(t.Context(), oldHost, remote, old.PublicKey()); err != nil {
 			t.Errorf("%s: old pin stopped verifying: %v", phase, err)
 		}
-		if err := trust.verify(sharedWishHost, remote, approved.PublicKey()); !errors.Is(err, errUnknownHost) {
+		if err := trust.verify(t.Context(), sharedWishHost, remote, approved.PublicKey()); !errors.Is(err, errUnknownHost) {
 			t.Errorf("%s: uncommitted pin became visible or broke trust: %v", phase, err)
 		}
 	}
@@ -143,7 +305,7 @@ func TestWishApprovedPinsRefusesForeignFilesAndAliases(t *testing.T) {
 			}
 			remote := &net.TCPAddr{Port: 2222}
 			if kind != "lock symlink" {
-				if err := trust.verify(sharedWishHost, remote, key.PublicKey()); !errors.Is(err, errHostKeyStore) {
+				if err := trust.verify(t.Context(), sharedWishHost, remote, key.PublicKey()); !errors.Is(err, errHostKeyStore) {
 					t.Errorf("unsafe managed store did not veto trust: %v", err)
 				}
 			}
@@ -285,11 +447,11 @@ func TestWishApprovedPinsConflictingApprovalsAcrossProcesses(t *testing.T) {
 		t.Fatal("publication replaced the lock inode")
 	}
 	for i, key := range candidates {
-		if err := trust.verify(sharedWishHost, &net.TCPAddr{Port: 2222}, key); (err == nil) != (i == accepted) {
+		if err := trust.verify(t.Context(), sharedWishHost, &net.TCPAddr{Port: 2222}, key); (err == nil) != (i == accepted) {
 			t.Fatalf("wrong persisted key for candidate %d: %v", i, err)
 		}
 	}
-	if pins, err := trust.readApprovedPins(); err != nil || len(pins) != 1 {
+	if pins, err := trust.readApprovedPins(t.Context()); err != nil || len(pins) != 1 {
 		t.Fatalf("expected one exact pin, got %d, %v", len(pins), err)
 	}
 }

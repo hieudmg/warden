@@ -5,7 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"sync/atomic"
 	"time"
+
+	"golang.org/x/crypto/ssh"
 
 	clientssh "warden/internal/client/ssh"
 	"warden/internal/model"
@@ -40,9 +44,17 @@ func (m *Manager) execute(ctx context.Context, profile, command string, stdout, 
 	}
 	trust := newHostTrust(clientssh.DefaultKnownHostsPath())
 	dialCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	var connected atomic.Bool
 	graph, err := clientssh.DialGraph(dialCtx, bundle, clientssh.DialOptions{
-		HostKeyCallback: trust.verify, DisableAgent: true, MaxProxyResponseHeadBytes: 32 * 1024,
+		HostKeyCallback: func(host string, remote net.Addr, key ssh.PublicKey) error {
+			if connected.Load() {
+				return trust.verify(ctx, host, remote, key)
+			}
+			return trust.verify(dialCtx, host, remote, key)
+		},
+		DisableAgent: true, MaxProxyResponseHeadBytes: 32 * 1024,
 	})
+	connected.Store(err == nil)
 	cancel()
 	if err != nil {
 		fmt.Fprintln(stderr, "wish ssh: could not connect to target (check routing, credentials and host trust)")

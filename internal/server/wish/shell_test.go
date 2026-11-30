@@ -109,6 +109,9 @@ func TestShellRelaysConcurrentStdoutAndStderrAfterSetupDeadline(t *testing.T) {
 }
 
 func TestShellBlockedHostKeyPromptEndsOnTimeoutOrRevocation(t *testing.T) {
+	if !approveHostPins {
+		t.Skip("interactive host-key approval is Linux-only")
+	}
 	for _, revoke := range []bool{false, true} {
 		t.Run(fmt.Sprintf("revoke=%v", revoke), func(t *testing.T) {
 			target, _, auth := testShellTarget(t, func(ssh.Channel) {})
@@ -159,8 +162,13 @@ func TestShellBlockedHostKeyPromptEndsOnTimeoutOrRevocation(t *testing.T) {
 			if auth.Load() != 0 {
 				t.Fatal("authentication reached the unapproved target")
 			}
-			if _, err := os.Stat(filepath.Join(os.Getenv("HOME"), ".ssh", "known_hosts")); !os.IsNotExist(err) {
-				t.Fatalf("unapproved pin written: %v", err)
+			for _, path := range []string{
+				filepath.Join(os.Getenv("HOME"), ".warden-wish", "approved_hosts"),
+				filepath.Join(os.Getenv("HOME"), ".ssh", "known_hosts"),
+			} {
+				if _, err := os.Lstat(path); !os.IsNotExist(err) {
+					t.Fatalf("unapproved pin written at %s: %v", path, err)
+				}
 			}
 		})
 	}

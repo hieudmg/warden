@@ -51,7 +51,7 @@ func (m *Manager) shellOnProfileWithTimeout(ctx context.Context, profile string,
 		return 1
 	}
 	trust := newHostTrust(clientssh.DefaultKnownHostsPath())
-	verify := interactiveHostVerifier(setupCtx, terminal, trust)
+	verify := interactiveHostVerifier(ctx, setupCtx, terminal, trust)
 	graph, err := clientssh.DialGraph(setupCtx, bundle, clientssh.DialOptions{
 		HostKeyCallback: verify, DisableAgent: true, MaxProxyResponseHeadBytes: 32 * 1024,
 		HandshakeTimeout: timeout,
@@ -99,14 +99,17 @@ func (m *Manager) shellOnProfileWithTimeout(ctx context.Context, profile string,
 	return status
 }
 
-func interactiveHostVerifier(ctx context.Context, terminal *shellTerminal, trust hostTrust) ssh.HostKeyCallback {
+func interactiveHostVerifier(sessionCtx, setupCtx context.Context, terminal *shellTerminal, trust hostTrust) ssh.HostKeyCallback {
 	var verified sync.Map
 	return func(host string, remote net.Addr, key ssh.PublicKey) error {
 		_, seen := verified.Load(host)
-		if !seen && ctx.Err() != nil {
-			return ctx.Err()
+		verifyCtx := setupCtx
+		if seen {
+			// The setup context is canceled once the shell starts;
+			// rekey checks remain bound to the caller's lifetime.
+			verifyCtx = sessionCtx
 		}
-		err := trust.verify(host, remote, key)
+		err := trust.verify(verifyCtx, host, remote, key)
 		if err == nil {
 			verified.Store(host, struct{}{})
 			return nil
@@ -116,16 +119,16 @@ func interactiveHostVerifier(ctx context.Context, terminal *shellTerminal, trust
 		}
 		// Re-keying a connected hop must never take input from the
 		// next hop's prompt or an already running shell.
-		if !approveHostPins || seen || ctx.Err() != nil {
+		if !approveHostPins || seen || setupCtx.Err() != nil {
 			return err
 		}
-		if err := promptHostKey(ctx, terminal, host, key); err != nil {
+		if err := promptHostKey(setupCtx, terminal, host, key); err != nil {
 			return err
 		}
-		if err := trust.saveApprovedPin(ctx, host, remote, key, (*os.File).Sync); err != nil {
+		if err := trust.saveApprovedPin(setupCtx, host, remote, key, (*os.File).Sync); err != nil {
 			return err
 		}
-		if err := trust.verify(host, remote, key); err != nil {
+		if err := trust.verify(setupCtx, host, remote, key); err != nil {
 			return err
 		}
 		verified.Store(host, struct{}{})

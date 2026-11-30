@@ -23,13 +23,19 @@ import (
 )
 
 const (
-	approveHostPins   = true
-	approvedPinName   = "approved_hosts"
-	approvedPinLock   = "approved_hosts.lock"
-	approvedPinHeader = "warden-wish-approved-hosts-v1"
+	approveHostPins    = true
+	approvedPinName    = "approved_hosts"
+	approvedPinLock    = "approved_hosts.lock"
+	approvedPinHeader  = "warden-wish-approved-hosts-v1"
+	maxPinReadAttempts = 4
 )
 
-func (trust hostTrust) readApprovedPins() (approvedHostPins, error) {
+var errApprovedPinReplaced = errors.New("approved pin snapshot was replaced")
+
+func (trust hostTrust) readApprovedPins(ctx context.Context) (approvedHostPins, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if trust.approvedDir == "" {
 		return nil, nil
 	}
@@ -38,8 +44,7 @@ func (trust hostTrust) readApprovedPins() (approvedHostPins, error) {
 		return nil, err
 	}
 	defer store.close()
-	pins, _, err := store.snapshot()
-	return pins, err
+	return store.readSnapshot(ctx, parseApprovedPins)
 }
 
 func (trust hostTrust) saveApprovedPin(ctx context.Context, host string, remote net.Addr, key ssh.PublicKey, syncFile func(*os.File) error) error {
@@ -71,7 +76,7 @@ func (trust hostTrust) saveApprovedPin(ctx context.Context, host string, remote 
 		return errHostKeyStore
 	}
 
-	pins, original, err := store.snapshot()
+	pins, original, err := store.snapshot(parseApprovedPins)
 	if err != nil {
 		return errHostKeyStore
 	}
@@ -144,7 +149,13 @@ type approvedStore struct {
 
 func openApprovedStore(path string, create bool) (*approvedStore, error) {
 	home, name := filepath.Dir(path), filepath.Base(path)
-	homeFD, err := unix.Open(home, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	flags := unix.O_RDONLY
+	if !create {
+		// Looking up the store only needs search access. Writers still
+		// need a readable home descriptor for their durability checks.
+		flags = unix.O_PATH
+	}
+	homeFD, err := unix.Open(home, flags|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -215,6 +226,11 @@ func (store *approvedStore) openFile(name string, flags int) (*os.File, *unix.St
 	}
 	handle, err := unix.Openat(fd, name, flags|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0600)
 	if err != nil {
+		if flags == unix.O_RDONLY && errors.Is(err, unix.ENOENT) {
+			// The name was present at Fstatat. An atomic rename does
+			// not remove it, so don't treat this as an absent source.
+			return nil, nil, errHostKeyStore
+		}
 		return nil, nil, err
 	}
 	var info unix.Stat_t
@@ -223,14 +239,30 @@ func (store *approvedStore) openFile(name string, flags int) (*os.File, *unix.St
 		if flags&unix.O_EXCL != 0 {
 			_ = unix.Unlinkat(fd, name, 0)
 		}
+		// Publication can unlink the opened inode before Fstat. Never
+		// parse it in that case; restart with the new private file.
+		if err == nil && name == approvedPinName && flags == unix.O_RDONLY &&
+			info.Nlink == 0 && privatePinInode(&info) && store.replacedPinFile(&info) {
+			return nil, nil, errApprovedPinReplaced
+		}
 		return nil, nil, errHostKeyStore
 	}
 	return os.NewFile(uintptr(handle), name), &info, nil
 }
 
 func privatePinFile(info *unix.Stat_t) bool {
-	return info.Mode&unix.S_IFMT == unix.S_IFREG && info.Mode&07777 == 0600 &&
-		info.Uid == uint32(os.Geteuid()) && info.Nlink == 1
+	return privatePinInode(info) && info.Nlink == 1
+}
+
+func privatePinInode(info *unix.Stat_t) bool {
+	return info.Mode&unix.S_IFMT == unix.S_IFREG && info.Mode&07777 == 0600 && info.Uid == uint32(os.Geteuid())
+}
+
+func (store *approvedStore) replacedPinFile(want *unix.Stat_t) bool {
+	var got unix.Stat_t
+	return store.currentDir() &&
+		unix.Fstatat(int(store.dir.Fd()), approvedPinName, &got, unix.AT_SYMLINK_NOFOLLOW) == nil &&
+		privatePinFile(&got) && (got.Dev != want.Dev || got.Ino != want.Ino)
 }
 
 func samePinFile(dir *os.File, name string, want *unix.Stat_t) bool {
@@ -259,17 +291,48 @@ func lockApprovedStore(ctx context.Context, lock *os.File) error {
 	return ctx.Err()
 }
 
-func (store *approvedStore) snapshot() (approvedHostPins, *unix.Stat_t, error) {
+func (store *approvedStore) readSnapshot(ctx context.Context, parse func(io.Reader) (approvedHostPins, error)) (approvedHostPins, error) {
+	for attempt := range maxPinReadAttempts {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		pins, info, err := store.snapshot(parse)
+		if canceled := ctx.Err(); canceled != nil {
+			return nil, canceled
+		}
+		if errors.Is(err, errApprovedPinReplaced) {
+			continue
+		}
+		if err == nil && info == nil && attempt != 0 {
+			// Once a replacement has been observed, removal must not
+			// silently fall back to manual-only trust.
+			return nil, errHostKeyStore
+		}
+		return pins, err
+	}
+	return nil, errHostKeyStore
+}
+
+func (store *approvedStore) snapshot(parse func(io.Reader) (approvedHostPins, error)) (approvedHostPins, *unix.Stat_t, error) {
 	file, info, err := store.openFile(approvedPinName, unix.O_RDONLY)
 	if errors.Is(err, unix.ENOENT) {
+		if !store.currentDir() {
+			return nil, nil, errHostKeyStore
+		}
 		return make(approvedHostPins), nil, nil
 	}
 	if err != nil {
 		return nil, nil, err
 	}
 	defer file.Close()
-	pins, err := parseApprovedPins(file)
-	if err != nil || !samePinFile(store.dir, approvedPinName, info) || !store.currentDir() {
+	pins, err := parse(file)
+	if err != nil || !store.currentDir() {
+		return nil, nil, errHostKeyStore
+	}
+	if !samePinFile(store.dir, approvedPinName, info) {
+		if store.replacedPinFile(info) {
+			return nil, nil, errApprovedPinReplaced
+		}
 		return nil, nil, errHostKeyStore
 	}
 	return pins, info, nil

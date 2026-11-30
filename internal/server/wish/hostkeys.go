@@ -31,8 +31,11 @@ func newHostTrust(manualFile string) hostTrust {
 	return trust
 }
 
-func (trust hostTrust) verify(host string, remote net.Addr, key ssh.PublicKey) error {
-	pins, err := trust.readApprovedPins()
+func (trust hostTrust) verify(ctx context.Context, host string, remote net.Addr, key ssh.PublicKey) error {
+	pins, err := trust.readApprovedPins(ctx)
+	if canceled := ctx.Err(); canceled != nil {
+		return canceled
+	}
 	if err != nil {
 		return errHostKeyStore
 	}

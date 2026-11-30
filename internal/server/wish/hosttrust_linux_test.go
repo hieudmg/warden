@@ -78,7 +78,7 @@ func TestWishHostTrustRequiresNoDisagreementAcrossSources(t *testing.T) {
 			if tc.approvedFile != "" {
 				writeTrustFixture(t, filepath.Join(trust.approvedDir, "approved_hosts"), tc.approvedFile)
 			}
-			err := trust.verify(sharedWishHost, &net.TCPAddr{Port: 2222}, key)
+			err := trust.verify(t.Context(), sharedWishHost, &net.TCPAddr{Port: 2222}, key)
 			var changed *knownhosts.KeyError
 			var revoked *knownhosts.RevokedError
 			match := map[string]bool{
@@ -117,7 +117,7 @@ func TestWishHostTrustRejectsPresentUnusableManualFiles(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := trust.verify(sharedWishHost, &net.TCPAddr{Port: 2222}, key.PublicKey()); !errors.Is(err, errHostKeyStore) {
+			if err := trust.verify(t.Context(), sharedWishHost, &net.TCPAddr{Port: 2222}, key.PublicKey()); !errors.Is(err, errHostKeyStore) {
 				t.Fatalf("present unusable manual file was treated as absent: %v", err)
 			}
 		})
@@ -155,7 +155,7 @@ func TestWishHostTrustPreservesManualHostCertificates(t *testing.T) {
 			if tc.approved != "" {
 				writeTrustFixture(t, filepath.Join(trust.approvedDir, "approved_hosts"), tc.approved)
 			}
-			err := trust.verify(sharedWishHost, &net.TCPAddr{Port: 2222}, cert)
+			err := trust.verify(t.Context(), sharedWishHost, &net.TCPAddr{Port: 2222}, cert)
 			if (err == nil) != tc.want || errors.Is(err, errUnknownHost) {
 				t.Fatalf("verify = %v, want accepted=%v and no prompt", err, tc.want)
 			}
