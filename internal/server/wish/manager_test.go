@@ -61,6 +61,38 @@ func wishTestPort(t *testing.T) int {
 	return port
 }
 
+func TestManagerReportsWishAddressWithHTTPBindHost(t *testing.T) {
+	// Keep Wish disabled: this test must not bind any of these addresses.
+	for _, tt := range []struct {
+		httpAddr string
+		want     string
+	}{
+		{"127.0.0.1:8080", "127.0.0.1:2222"},
+		{"localhost:8080", "localhost:2222"},
+		{"100.64.0.1:8080", "100.64.0.1:2222"},
+		{"192.168.1.20:8080", "192.168.1.20:2222"},
+		{"203.0.113.20:8080", "203.0.113.20:2222"},
+		{"warden.example:8080", "warden.example:2222"},
+		{"[2001:db8::1]:8080", "[2001:db8::1]:2222"},
+		{"[fe80::1%eth0]:8080", "[fe80::1%eth0]:2222"},
+		{"0.0.0.0:8080", "0.0.0.0:2222"},
+		{"[::]:8080", "[::]:2222"},
+	} {
+		t.Run(tt.httpAddr, func(t *testing.T) {
+			ctx, db, _ := newTestWishStore(t)
+			m := NewManager(ctx, db, tt.httpAddr)
+			defer m.Close()
+			settings, err := m.settingsView()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if settings.Enabled || settings.Listening || settings.Address != tt.want {
+				t.Fatalf("settings = %+v, want disabled Wish with address %q", settings, tt.want)
+			}
+		})
+	}
+}
+
 func TestManagerSaveFailureKeepsListenerSessionAndReleasesReplacement(t *testing.T) {
 	ctx, db, path := newTestWishStore(t)
 	m := NewManager(ctx, db, "127.0.0.1:8080")

@@ -195,7 +195,7 @@ System scope:
 `)
 }
 
-const unsafeListenWarning = "listen host must be loopback or a Tailscale address; public and wildcard binds are unsafe"
+const unsafeListenWarning = "listen host is not loopback or a Tailscale address; firewall the HTTP and any enabled Wish listener"
 
 // warnUnsafeListenAddr reports the accepted exposure risk without preventing
 // the server from binding. Public and wildcard binds are the user's concern.
@@ -248,6 +248,10 @@ WARDEN_RELEASE_BASE_URL to upgrade from a different release source.
 func printServeUsage(w io.Writer) {
 	fmt.Fprint(w, `Usage:
   warden-server serve [--config path]
+
+When enabled, Wish uses the HTTP bind host on a separate TCP port.
+You are responsible for firewalling both listeners. Authenticate web
+administrators at a reverse proxy and block direct HTTP access to Warden.
 `)
 }
 

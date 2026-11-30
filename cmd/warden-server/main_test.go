@@ -187,7 +187,7 @@ func emptyLookupEnv(string) (string, bool) {
 func TestWarnUnsafeListenAddrWarnsOnlyForUnsafeHosts(t *testing.T) {
 	t.Parallel()
 
-	const want = "WARNING: listen host must be loopback or a Tailscale address; public and wildcard binds are unsafe\n"
+	const want = "WARNING: listen host is not loopback or a Tailscale address; firewall the HTTP and any enabled Wish listener\n"
 	for _, test := range []struct {
 		name    string
 		address string

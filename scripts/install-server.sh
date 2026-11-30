@@ -125,7 +125,7 @@ validate_host() {
       fail 'listen host must be loopback or a Tailscale CGNAT address (100.64.0.0/10)'
     return 0
   fi
-  warn 'listen host must be loopback or a Tailscale address; public and wildcard binds are unsafe'
+  warn 'listen host is not loopback or a Tailscale address; firewall the HTTP and any enabled Wish listener'
 }
 
 validate_port() {

@@ -17,7 +17,8 @@ enroll their own Wish key, enable the listener, and execute commands on active
 SSH profiles with server-held credentials. Direct API callers can also manage
 profiles, retrieve credentials through legacy transport endpoints, and invoke
 credentialed HTTP requests. Tailnet reachability alone is not web administrator
-authentication. Never expose the HTTP listener on a public interface.
+authentication. Never allow public access to the upstream HTTP port, even
+when it binds a public or wildcard address.
 
 ## Credential handling
 
@@ -75,10 +76,11 @@ network-trusted management API or a host compromise exposing the master key.
 ## Wish SSH listener (experimental)
 
 Wish is disabled by default and configured only in **Settings → Wish**. It
-inherits a restricted HTTP bind host (loopback or Tailscale, never wildcard or
-public), on its own TCP port. Protect that port with appropriate network
-restrictions as well. The reverse proxy authenticates web administrators, not
-Wish callers. Wish authenticates only with dedicated enrolled SSH public keys.
+inherits the configured HTTP bind host, including wildcard and public
+addresses, on its own TCP port. You are responsible for firewalling both
+listeners: limit the HTTP port to the reverse proxy and the Wish port to
+intended callers. The reverse proxy authenticates web administrators, not Wish
+callers. Wish authenticates only with dedicated enrolled SSH public keys.
 No OS authorized-keys files, login credentials, passwords, certificates, or
 per-profile ACLs are used for Wish caller authentication.
 

@@ -86,6 +86,10 @@ export function WishSettings() {
               <Input id="wish-port" type="number" min={1} max={65535} step={1} required
                 value={port ?? settings.port} onChange={(event) => setPort(event.target.value)} disabled={pending} />
             </div>
+            <p className="text-sm text-muted-foreground">
+              Wish uses the HTTP bind host on a separate port, including when HTTP binds a public or wildcard address.
+              You are responsible for firewalling both listeners. Allow direct HTTP access only from your authenticating reverse proxy.
+            </p>
             <p className="text-sm text-muted-foreground">Enabling requires an enrolled key. Disabling or changing the active port disconnects callers.</p>
             {settings.host_public_key && (
               <div className="grid gap-1.5">

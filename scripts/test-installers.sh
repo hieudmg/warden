@@ -89,12 +89,12 @@ if ! run_server_install '0.0.0.0' '18080' '' >"$WORK/ipv4-wildcard.out" 2>"$WORK
   echo 'server installer rejected an IPv4 wildcard listen host' >&2
   exit 1
 fi
-grep -q 'WARNING: listen host must be loopback or a Tailscale address; public and wildcard binds are unsafe' "$WORK/ipv4-wildcard.err"
+grep -q 'WARNING: listen host is not loopback or a Tailscale address; firewall the HTTP and any enabled Wish listener' "$WORK/ipv4-wildcard.err"
 if ! run_server_install '0:0:0:0:0:0::' '18080' '' >"$WORK/ipv6-wildcard.out" 2>"$WORK/ipv6-wildcard.err"; then
   echo 'server installer rejected an IPv6 wildcard listen host' >&2
   exit 1
 fi
-grep -q 'WARNING: listen host must be loopback or a Tailscale address; public and wildcard binds are unsafe' "$WORK/ipv6-wildcard.err"
+grep -q 'WARNING: listen host is not loopback or a Tailscale address; firewall the HTTP and any enabled Wish listener' "$WORK/ipv6-wildcard.err"
 cp "$RELEASE/SHA256SUMS" "$WORK/SHA256SUMS.good"
 sed -i 's/^[0-9a-f]\{64\}  warden-linux-amd64/0000000000000000000000000000000000000000000000000000000000000000  warden-linux-amd64/' "$RELEASE/SHA256SUMS"
 if run_client_install '' >/dev/null 2>&1; then
