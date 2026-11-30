@@ -7,3 +7,4 @@ dist/
 coverage.out
 web/node_modules/
 internal/web/dist/
+__pycache__
