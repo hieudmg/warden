@@ -95,11 +95,15 @@ Pin the separate Wish host key in the caller's `~/.ssh/known_hosts`
 (`%USERPROFILE%\.ssh\known_hosts` on Windows) using the public key and
 fingerprint from a trusted administrator. If set,
 `WARDEN_WISH_CLIENT_KNOWN_HOSTS` selects a single file instead, with no
-fallback to the default. The Warden service account must separately pin the
-target and any jump keys in its own platform-standard `known_hosts` file.
-Both hops reject missing trust files and unknown or changed keys without
-prompts or writes to the trust files. Legacy tools and transport endpoints are
-unchanged; the Wish client never receives a target credential bundle.
+fallback to the default. The caller uses native OpenSSH, but for Wish it
+enforces strict verification against this one file and the label from
+`WARDEN_WISH_ADDR`. It does not take host trust from SSH config, global files,
+DNS, host-key commands, GSSAPI key exchange, or an existing multiplexed
+connection. The Warden service account must separately pin the target and any
+jump keys in its own platform-standard `known_hosts` file. Both hops reject
+missing trust files and unknown or changed keys without trust prompts or
+writes to the files. Legacy tools and transport endpoints are unchanged;
+the Wish client never receives a target credential bundle.
 
 ## SSH host keys (legacy commands)
 

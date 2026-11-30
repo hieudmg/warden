@@ -86,48 +86,57 @@ handle output as untrusted and potentially confidential.
 
 ## Wish SSH commands (experimental)
 
+The caller needs a current native OpenSSH client (`ssh` on `PATH`, or
+`ssh.exe` on Windows). There is no bundled fallback. On Windows, install or
+update **OpenSSH Client** if it is missing or rejects an SSH option as unknown.
+Windows also limits the size of the process command line, so requests near
+Wish's 32 KiB encoded limit can fail to launch there.
+
+Wish's command-line `IgnoreUnknown=GSSAPIKeyExchange` guard can supersede
+your SSH config's `IgnoreUnknown` list. If your OpenSSH build does not recognize
+a vendor-specific setting, it can reject the config and fail closed.
+
 Enable the listener in **Settings → Wish** and enroll the public part of a
 dedicated caller key pair. Get the Wish host public key and fingerprint from
 your trusted administrator. Pin the verified key in your `~/.ssh/known_hosts`
-(`%USERPROFILE%\.ssh\known_hosts` on Windows), for example with an entry of the
-form `[warden.example]:2222 ssh-ed25519 AAAA...` (for port 22, use only the
-hostname, without brackets or a port).
+(`%USERPROFILE%\.ssh\known_hosts` on Windows). Use the address from
+`WARDEN_WISH_ADDR`, even when SSH config maps an alias to another hostname.
+For example, use `[warden.example]:2222 ssh-ed25519 AAAA...`, or
+`[2001:db8::1]:2222 ssh-ed25519 AAAA...` for IPv6. At port 22, use only the
+hostname or IP address, without brackets or a port.
 
-`WARDEN_WISH_ADDR` (host:port) is the only required Warden setting. If you set
-`WARDEN_WISH_CLIENT_KNOWN_HOSTS` to a path, Warden uses only that file, not the
-default. A blank or whitespace-only override is an error. If Warden cannot
-locate or read the selected file, or the host key is unknown or has changed,
-the connection fails. Warden never prompts to trust a key or writes to
-`known_hosts`.
+`WARDEN_WISH_ADDR` (host:port, with brackets for IPv6) is the only required
+Warden setting. If you set `WARDEN_WISH_CLIENT_KNOWN_HOSTS` to a path, Warden
+uses only that file. It never uses other sources to accept a host key,
+prompts to trust a key, or writes to `known_hosts`. A missing trust file or
+an unknown or changed key fails closed.
 
-When `WARDEN_WISH_CLIENT_KEY` is unset, Warden asks your local OpenSSH agent
-to sign. On Unix, start or reuse an agent with `SSH_AUTH_SOCK` set. On Windows,
-Warden uses the native OpenSSH Authentication Agent service at
-`\\.\pipe\openssh-ssh-agent` unless `SSH_AUTH_SOCK` points to another local named
-pipe or Unix socket. Load the enrolled key with `ssh-add`; if the key is
-passphrase-protected, enter the passphrase with `ssh-add`, not Warden.
+OpenSSH uses its usual identities and trusted local SSH config, including
+`HostName` aliases and `IdentityFile` entries. An agent is optional. OpenSSH
+can prompt locally for a passphrase if a key requires one. To add a key file,
+set `WARDEN_WISH_CLIENT_KEY` to its path: Warden passes it as `-i`, **not** as
+an exclusive identity. OpenSSH may still use other configured or agent keys.
+Blank or missing explicit key or known-hosts paths are errors. Quote paths
+containing spaces when setting environment variables. Paths containing
+newlines or literal `${...}` tokens, and key paths containing `%`, are not
+supported.
 
 ```bash
-ssh-add "$HOME/.ssh/warden_wish"
-unset WARDEN_WISH_CLIENT_KEY WARDEN_WISH_CLIENT_KNOWN_HOSTS
 export WARDEN_WISH_ADDR=warden.example:2222
+export WARDEN_WISH_CLIENT_KEY="$HOME/.ssh/warden_wish"
 warden wish ssh example "cd ~/Downloads && ls -la"
 ```
 
-To bypass the agent, set `WARDEN_WISH_CLIENT_KEY` to an unencrypted private key
-file (mode `0600` on Unix). A blank or whitespace-only value is an error.
-Warden does not fall back to the agent on error and does not read
-`~/.ssh/config` for Wish.
-The agent is used only to authenticate the caller to Wish; it is not forwarded
-to the Hub or target.
-
-Use the exact active SSH profile name and pass the whole command as one quoted
-argument. Wish opens only an SSH connection to the configured endpoint: it does
-not read the legacy client JSON or call the Hub HTTP API for discovery or
-credentials. Warden sends the command unchanged to the target. Separate stdout
-and stderr and the target exit status are preserved. Usage errors return 2;
-other failures return 1. No interactive shell, forwarded ports, or stdin relay
-is provided. Both SSH hops require preverified host keys. See
+The caller connects as `warden` on the port in `WARDEN_WISH_ADDR`. Warden
+disables proxy/jump routing for this hop, SSH connection sharing, forwarding,
+a PTY, and configured local/remote commands. The command supplied to Warden
+is the only command sent to Wish. Use the exact active profile name and pass
+the whole target command as one quoted argument. There is no stdin relay,
+legacy client JSON lookup, or Hub HTTP API call. Separate stdout, stderr,
+and the target exit status are preserved. Usage errors return 2; Warden
+configuration and startup errors return 1. OpenSSH uses 255 for its own
+connection or authentication errors, indistinguishable from a remote exit
+of 255. Both SSH hops require preverified host keys. See
 [Wish settings](configuration.md#wish-listener-settings-experimental) and
 [Security](security.md#wish-ssh-listener-experimental).
 

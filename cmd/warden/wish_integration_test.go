@@ -145,11 +145,16 @@ func TestWishSSHLoopback(t *testing.T) {
 	if state := requestWishSettings(t, http.MethodGet, settingsURL, nil, http.StatusOK); !state.Listening || state.Port != portNum || state.Address != addr {
 		t.Fatalf("bind failure replaced settings: %+v", state)
 	}
-	invokeWithEnv := func(home, name, command string, settings ...string) (int, string, string) {
+	invokeWithEnv := func(t *testing.T, home, name, command string, settings ...string) (int, string, string) {
 		t.Helper()
 		short, stop := context.WithTimeout(ctx, 5*time.Second)
 		defer stop()
-		env := []string{"HOME=" + home, "USERPROFILE=" + home, "WARDEN_WISH_ADDR=" + addr}
+		native := requireWishNativeSSH(t)
+		path := wishNativeSSHPath(t, native, "IdentityFile none\nCertificateFile none\nIdentityAgent SSH_AUTH_SOCK\n")
+		env := []string{
+			"HOME=" + home, "USERPROFILE=" + home, "WARDEN_WISH_ADDR=" + addr,
+			"PATH=" + path, "SSH_ASKPASS_REQUIRE=never",
+		}
 		cmd := newWishProcess(short, clientBin, append(env, settings...), "wish", "ssh", name, command)
 		var stdout, stderr bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &stdout, &stderr
@@ -163,7 +168,7 @@ func TestWishSSHLoopback(t *testing.T) {
 		}
 		return status, stdout.String(), stderr.String()
 	}
-	invoke := func(key *string, pins, name, command string, agentSocket ...string) (int, string, string) {
+	invoke := func(t *testing.T, key *string, pins, name, command string, agentSocket ...string) (int, string, string) {
 		t.Helper()
 		env := []string{"WARDEN_WISH_CLIENT_KNOWN_HOSTS=" + pins, "WARDEN_CLIENT_CONFIG=/must-not-be-read"}
 		if key != nil {
@@ -172,7 +177,7 @@ func TestWishSSHLoopback(t *testing.T) {
 		if len(agentSocket) != 0 {
 			env = append(env, "SSH_AUTH_SOCK="+agentSocket[0])
 		}
-		return invokeWithEnv(clientHome, name, command, env...)
+		return invokeWithEnv(t, clientHome, name, command, env...)
 	}
 
 	t.Run("Wish caller known_hosts", func(t *testing.T) {
@@ -186,15 +191,15 @@ func TestWishSSHLoopback(t *testing.T) {
 			wantError   string
 		}{
 			{name: "address only with trusted default", defaultKeys: wishHostEntry},
-			{name: "changed default key", defaultKeys: wishKnownHost(addr, targetKey), wantError: "knownhosts: key mismatch"},
-			{name: "unknown default key", defaultKeys: []byte{}, wantError: "knownhosts: key is unknown"},
-			{name: "missing default file", wantError: "load Wish known_hosts"},
+			{name: "changed default key", defaultKeys: wishKnownHost(addr, targetKey), wantError: "Host key verification failed"},
+			{name: "unknown default key", defaultKeys: []byte{}, wantError: "Host key verification failed"},
+			{name: "missing default file", wantError: "default Wish known_hosts"},
 			{name: "home unavailable", noHome: true, wantError: "cannot determine Wish known_hosts path"},
 			{name: "trusted override replaces wrong default", defaultKeys: wishKnownHost(addr, targetKey), override: &clientKnown},
 			{name: "trusted override works without home", noHome: true, override: &clientKnown},
-			{name: "wrong override never falls back", defaultKeys: wishHostEntry, override: &wrongPin, wantError: "knownhosts: key mismatch"},
-			{name: "untrusted override never falls back", defaultKeys: wishHostEntry, override: &unknownPin, wantError: "knownhosts: key is unknown"},
-			{name: "missing override never falls back", defaultKeys: wishHostEntry, override: new(filepath.Join(dir, "missing")), wantError: "load Wish known_hosts"},
+			{name: "wrong override never falls back", defaultKeys: wishHostEntry, override: &wrongPin, wantError: "Host key verification failed"},
+			{name: "untrusted override never falls back", defaultKeys: wishHostEntry, override: &unknownPin, wantError: "Host key verification failed"},
+			{name: "missing override never falls back", defaultKeys: wishHostEntry, override: new(filepath.Join(dir, "missing")), wantError: "WARDEN_WISH_CLIENT_KNOWN_HOSTS"},
 			{name: "blank override never falls back", defaultKeys: wishHostEntry, override: new(""), wantError: "WARDEN_WISH_CLIENT_KNOWN_HOSTS is set but blank"},
 			{name: "whitespace override never falls back", defaultKeys: wishHostEntry, override: new(" \t "), wantError: "WARDEN_WISH_CLIENT_KNOWN_HOSTS is set but blank"},
 		} {
@@ -215,10 +220,14 @@ func TestWishSSHLoopback(t *testing.T) {
 				if tc.override != nil {
 					env = append(env, "WARDEN_WISH_CLIENT_KNOWN_HOSTS="+*tc.override)
 				}
-				code, stdout, stderr := invokeWithEnv(home, "example", command, env...)
+				code, stdout, stderr := invokeWithEnv(t, home, "example", command, env...)
 				if tc.wantError != "" {
-					if code != 1 || stdout != "" || !strings.Contains(stderr, tc.wantError) {
-						t.Errorf("exit=%d stdout=%q stderr=%q; want exit 1 and %q", code, stdout, stderr, tc.wantError)
+					wantCode := 1
+					if tc.wantError == "Host key verification failed" {
+						wantCode = 255
+					}
+					if code != wantCode || stdout != "" || !strings.Contains(stderr, tc.wantError) {
+						t.Errorf("exit=%d stdout=%q stderr=%q; want exit %d and %q", code, stdout, stderr, wantCode, tc.wantError)
 					}
 					select {
 					case got := <-commands:
@@ -258,7 +267,7 @@ func TestWishSSHLoopback(t *testing.T) {
 			{callerPath, "cd ~/Downloads && ls -la", 0},
 			{otherCallerPath, "printf '%s\\n' \"$HOME\"; exit 37", 37},
 		} {
-			code, stdout, stderr := invoke(&tc.key, clientKnown, "example", tc.command)
+			code, stdout, stderr := invoke(t, &tc.key, clientKnown, "example", tc.command)
 			if code != tc.status || stdout != "target stdout\n" || stderr != "target stderr\n" {
 				t.Fatalf("exit=%d stdout=%q stderr=%q; want %d and separate target streams", code, stdout, stderr, tc.status)
 			}
@@ -277,29 +286,28 @@ func TestWishSSHLoopback(t *testing.T) {
 		nonEnrolled := startWishSSHAgent(t, strangerPath)
 		empty := startWishSSHAgent(t, "")
 		unavailable := enrolled + "-missing"
-		badKey := wishTestFile(t, dir, "bad-client-key", []byte("not a private key"))
 		const command = "agent authentication fixture"
 		blankKey, whitespaceKey := "", " \t "
 		for _, tc := range []struct {
 			name, socket, pins, wantError string
+			status                        int
 			key                           *string
 		}{
 			{name: "agent only with key variable absent", socket: enrolled, pins: clientKnown},
-			{name: "explicit blank key never falls back", key: &blankKey, socket: enrolled, pins: clientKnown, wantError: "WARDEN_WISH_CLIENT_KEY is set but blank"},
-			{name: "explicit whitespace key never falls back", key: &whitespaceKey, socket: enrolled, pins: clientKnown, wantError: "WARDEN_WISH_CLIENT_KEY is set but blank"},
+			{name: "explicit blank key never falls back", key: &blankKey, socket: enrolled, pins: clientKnown, status: 1, wantError: "WARDEN_WISH_CLIENT_KEY is set but blank"},
+			{name: "explicit whitespace key never falls back", key: &whitespaceKey, socket: enrolled, pins: clientKnown, status: 1, wantError: "WARDEN_WISH_CLIENT_KEY is set but blank"},
 			{name: "explicit key ignores unavailable agent", key: &callerPath, socket: unavailable, pins: clientKnown},
-			{name: "agent unavailable", socket: unavailable, pins: clientKnown, wantError: "connect to SSH agent"},
-			{name: "empty agent", socket: empty, pins: clientKnown, wantError: "SSH agent has no loaded keys"},
-			{name: "unenrolled agent key", socket: nonEnrolled, pins: clientKnown, wantError: "unable to authenticate"},
-			{name: "invalid explicit key never falls back", key: &badKey, socket: enrolled, pins: clientKnown, wantError: "read Wish client key"},
-			{name: "unenrolled explicit key never falls back", key: &strangerPath, socket: enrolled, pins: clientKnown, wantError: "unable to authenticate"},
-			{name: "agent still requires verified Wish host", socket: enrolled, pins: wrongPin, wantError: "knownhosts: key mismatch"},
+			{name: "agent unavailable", socket: unavailable, pins: clientKnown, status: 255, wantError: "Permission denied"},
+			{name: "empty agent", socket: empty, pins: clientKnown, status: 255, wantError: "Permission denied"},
+			{name: "unenrolled agent key", socket: nonEnrolled, pins: clientKnown, status: 255, wantError: "Permission denied"},
+			{name: "unenrolled additional key can fall back to agent", key: &strangerPath, socket: enrolled, pins: clientKnown},
+			{name: "agent still requires verified Wish host", socket: enrolled, pins: wrongPin, status: 255, wantError: "Host key verification failed"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				code, stdout, stderr := invoke(tc.key, tc.pins, "example", command, tc.socket)
+				code, stdout, stderr := invoke(t, tc.key, tc.pins, "example", command, tc.socket)
 				if tc.wantError != "" {
-					if code != 1 || stdout != "" || !strings.Contains(stderr, tc.wantError) {
-						t.Errorf("exit=%d stdout=%q stderr=%q; want exit 1 and %q", code, stdout, stderr, tc.wantError)
+					if code != tc.status || stdout != "" || !strings.Contains(stderr, tc.wantError) {
+						t.Errorf("exit=%d stdout=%q stderr=%q; want exit %d and %q", code, stdout, stderr, tc.status, tc.wantError)
 					}
 					select {
 					case got := <-commands:
@@ -321,26 +329,23 @@ func TestWishSSHLoopback(t *testing.T) {
 				}
 			})
 		}
-		if runtime.GOOS != "windows" {
-			code, stdout, stderr := invoke(nil, clientKnown, "example", command)
-			if code != 1 || stdout != "" || !strings.Contains(stderr, "SSH_AUTH_SOCK is not set") {
-				t.Fatalf("missing socket: exit=%d stdout=%q stderr=%q", code, stdout, stderr)
-			}
-		}
 	})
-	for _, tc := range []struct{ name, key, pins, target string }{
-		{"unlisted OS login key", strangerPath, clientKnown, "example"},
-		{"unknown Wish host key", callerPath, unknownPin, "example"},
-		{"changed Wish host key", callerPath, wrongPin, "example"},
-		{"unknown target host key", callerPath, clientKnown, "untrusted"},
-		{"hosted rejects 32769 byte CONNECT head", callerPath, clientKnown, "oversized-proxy"},
-		{"changed target host key", callerPath, clientKnown, "changed"},
-		{"unknown profile", callerPath, clientKnown, "EXAMPLE"},
-		{"archived profile", callerPath, clientKnown, "archived"},
+	for _, tc := range []struct {
+		name, key, pins, target string
+		status                  int
+	}{
+		{"unlisted OS login key", strangerPath, clientKnown, "example", 255},
+		{"unknown Wish host key", callerPath, unknownPin, "example", 255},
+		{"changed Wish host key", callerPath, wrongPin, "example", 255},
+		{"unknown target host key", callerPath, clientKnown, "untrusted", 1},
+		{"hosted rejects 32769 byte CONNECT head", callerPath, clientKnown, "oversized-proxy", 1},
+		{"changed target host key", callerPath, clientKnown, "changed", 1},
+		{"unknown profile", callerPath, clientKnown, "EXAMPLE", 1},
+		{"archived profile", callerPath, clientKnown, "archived", 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			code, stdout, stderr := invoke(&tc.key, tc.pins, tc.target, "cd ~/Downloads && ls -la")
-			if code != 1 || stdout != "" || stderr == "" || strings.Contains(stderr, wishFixturePassword) {
+			code, stdout, stderr := invoke(t, &tc.key, tc.pins, tc.target, "cd ~/Downloads && ls -la")
+			if code != tc.status || stdout != "" || stderr == "" || strings.Contains(stderr, wishFixturePassword) {
 				t.Fatalf("exit=%d stdout=%q stderr=%q; want a failure without credentials", code, stdout, stderr)
 			}
 			for _, seen := range []<-chan string{commands, badCommands, changedCommands} {
@@ -496,10 +501,12 @@ func TestWishSSHLoopback(t *testing.T) {
 		case <-time.After(2 * time.Second):
 			t.Fatal("revocation did not close the target command session")
 		}
-		code, _, _ := invoke(&callerPath, clientKnown, "example", "cd ~/Downloads && ls -la")
-		if code != 1 {
-			t.Fatalf("revoked key CLI status=%d", code)
-		}
+		t.Run("revoked key rejected by native client", func(t *testing.T) {
+			code, _, _ := invoke(t, &callerPath, clientKnown, "example", "cd ~/Downloads && ls -la")
+			if code != 255 {
+				t.Fatalf("revoked key CLI status=%d", code)
+			}
+		})
 		session, err := second.NewSession()
 		if err != nil {
 			t.Fatalf("revoking first caller closed second: %v", err)
