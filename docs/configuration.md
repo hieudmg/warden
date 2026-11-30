@@ -157,8 +157,12 @@ Server installer defaults:
 It preserves `warden.db` and `master.key` when rerun. The Linux client
 installer rewrites its config with the selected API endpoint and existing
 timeout. If rerunning it, back up and restore any `wish_addr` you added to
-that file. The Windows client installer preserves existing fields other
-than the selected API endpoint.
+that file.
+
+Warden accepts a `client.json` containing only `wish_addr`, but the Windows
+client installer cannot add a missing `api_base_url` to an existing config.
+Add `api_base_url` with your Warden API URL before rerunning the installer.
+The installer updates that field and preserves the other fields.
 
 ## Master key
 
