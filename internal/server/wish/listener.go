@@ -194,6 +194,10 @@ func (l *listener) revoke(fp string) {
 	}
 }
 
+func sendWishExitStatus(ch ssh.Channel, status int) {
+	_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{uint32(status)}))
+}
+
 func serveSession(conn *callerConn, request ssh.NewChannel, execute executeFunc, shell shellFunc, data dataFunc) {
 	connCtx := conn.ctx
 	if connCtx.Err() != nil || len(request.ExtraData()) != 0 {
@@ -250,16 +254,17 @@ func serveSession(conn *callerConn, request ssh.NewChannel, execute executeFunc,
 			if interactive {
 				status = shell(ctx, shellProfile, terminal)
 			} else if framed {
-				status = data(ctx, conn, payload.Command, ch)
-				stop := time.AfterFunc(wishDataIOTimeout, func() { _ = conn.Close() })
-				defer func() {
+				data(ctx, conn, payload.Command, ch, func(status int) {
+					stop := time.AfterFunc(wishDataIOTimeout, func() { _ = conn.Close() })
+					defer stop.Stop()
+					sendWishExitStatus(ch, status)
 					_ = ch.Close()
-					stop.Stop()
-				}()
+				})
+				return
 			} else {
 				status = execute(ctx, profile, command, ch, ch.Stderr())
 			}
-			_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{uint32(status)}))
+			sendWishExitStatus(ch, status)
 			return
 		default:
 			_ = req.Reply(false, nil)

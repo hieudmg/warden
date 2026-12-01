@@ -70,7 +70,8 @@ func TestServeDataReusesSlotAfterDBFailure(t *testing.T) {
 		t.Helper()
 		before := len(calls)
 		ch := &wishDBTestChannel{input: wishwire.Fields([]byte("fixture"), nil, []byte(statement))}
-		status := m.serveData(ctx, conn, wishwire.DBExec, ch)
+		status := -1
+		m.serveData(ctx, conn, wishwire.DBExec, ch, func(code int) { status = code })
 		if len(calls) != before+1 || calls[before] != statement {
 			t.Fatalf("expected exactly one execution of %q, new calls: %q", statement, calls[before:])
 		}

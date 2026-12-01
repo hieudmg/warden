@@ -11,6 +11,7 @@ them to the client.
 warden [-n|--non-interactive|-i|--interactive] ssh <connection> <command>
 warden wish ssh <connection> <command>
 warden wish xssh [connection]
+warden wish cp [--] <source> <destination>
 warden [-n|-i] wish db <profile>[/database] "SQL"
 warden wish http [--content-type TYPE] METHOD CONNECTION PATH [BODY]
 warden [-n|-i] wish config search <query>
@@ -146,6 +147,8 @@ export WARDEN_WISH_CLIENT_KEY="$HOME/.ssh/warden_wish"
 warden wish ssh example "cd ~/Downloads && ls -la"
 warden wish xssh example
 warden wish xssh
+warden wish cp ./release.tar prod:/srv/releases/
+warden wish cp 'prod:/var/log/app.log' ./app.log
 warden -n wish db app/audit 'SELECT id FROM events'
 warden wish http GET service '/v1/items?limit=10'
 warden wish http POST service /v1/items < request.json
@@ -214,7 +217,7 @@ On Linux servers, the first time `wish xssh` sees an unknown target or jump
 key, compare the displayed SHA256 fingerprint to a trusted source before
 answering `yes` or typing that fingerprint. The Hub saves the exact pin in
 the service account's `~/.warden-wish/approved_hosts` before authenticating
-to that hop. Wish SSH commands and `wish db` tunnels read those pins and the administrator's
+to that hop. Wish SSH commands, `wish cp`, and `wish db` tunnels read those pins and the administrator's
 `~/.ssh/known_hosts`; Wish never updates the administrator's file. Changed,
 revoked, conflicting, declined, or unstorable keys are not accepted.
 Non-Linux server builds require verified manual pins.
@@ -224,6 +227,58 @@ OpenSSH uses 255 for its own connection or authentication errors,
 indistinguishable from a remote exit of 255. See
 [Wish settings](configuration.md#wish-listener-settings-experimental) and
 [Security](security.md#wish-ssh-listener-experimental).
+
+### Copy files or directories through Wish
+
+`warden wish cp` needs Warden 0.38.0 or later on the caller and Hub. It also
+needs native OpenSSH on the caller and security-patched native `rsync` on
+both the caller's and the target's PATH. The caller's rsync must support
+`--no-s` (explicitly disabling secluded arguments) and receiver-side checks
+that reject unrequested filenames. The target needs a POSIX-compatible login
+shell to start rsync noninteractively; the Hub needs neither rsync nor a
+shell. Configure Wish and pin its listener key and the target/jump keys
+before copying. Every enrolled key can copy through any active SSH profile
+as allowed by the stored account's permissions.
+
+Exactly one operand is local to the caller and the other is an exact active
+`PROFILE:PATH`. A colon selects a profile except in a recognized Windows
+drive or volume path. Use path spellings supported by your native rsync
+build, including its drive/mount syntax on Windows. Quote paths containing
+spaces or shell metacharacters; Wish passes the remote path literally (no
+target shell glob or tilde expansion), and rsync checks downloads against
+the literal requested name, not a wildcard pattern. Use `--` before operands
+starting with a dash. There is no remote-to-remote mode, no option passthrough, no backend selector and no fallback. Missing
+caller rsync is detected before opening SSH; a target missing rsync is
+reported on stderr without attempting another transfer method.
+
+```bash
+warden wish cp ./release.tar 'prod:/srv/releases/'
+warden wish cp 'prod:/var/log/app log.txt' ./app.log
+warden wish cp ./assets 'prod:/srv/staging/'   # copy as staging/assets
+warden wish cp ./assets/ 'prod:/srv/staging/'  # copy contents into staging
+```
+
+Native rsync copies recursively and preserves permission bits where supported.
+For an existing destination directory, a directory source without a trailing
+slash is copied under its basename; a trailing slash copies its contents.
+Existing files can be overwritten even if their size and mtime match; no
+timestamps, symlinks or special files are copied as such. Unrelated destination
+files are not deleted. Directory creation, symlink handling and partial
+completion follow native rsync, not the legacy SFTP preflight. Create parent
+directories if needed. A disconnect or key revocation ends the Hub relay
+but does not roll back changes already made. The Hub bounds stalled I/O;
+native rsync uses a 60-second I/O timeout. The CLI returns native rsync's
+exit status. The Hub sends the target status over SSH; a failure before the
+protocol starts may surface as an rsync transport/protocol exit instead,
+with the underlying diagnostic on stderr.
+
+`warden cp` and its backends are unchanged in this release. To migrate a
+script, install rsync on the caller and target, set up Wish and both layers of
+pins, replace `warden cp` with `warden wish cp` and remove any `--backend`
+option. Check trailing slashes and destination parent directories on a
+disposable path first. Use two explicit copies via a caller-controlled
+temporary directory or keep the legacy command for remote-to-remote transfers.
+There is no staged Hub copy.
 
 ## Database targets
 

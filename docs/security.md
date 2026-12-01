@@ -85,7 +85,8 @@ No OS authorized-keys files, login credentials, passwords, certificates, or
 per-profile ACLs are used for Wish caller authentication.
 
 **Every enrolled key can use every active profile:** run commands or open
-shells on SSH targets; run SQL (including writes and DDL); and send HTTP
+shells on SSH targets; read and write files with `wish cp`; run SQL
+(including writes and DDL); and send HTTP
 requests (including writes). Target permissions are those of the saved
 credentials; Wish does not add per-profile or read-only restrictions. The
 hosted picker also shows active SSH profile names, groups, hosts and ports
@@ -104,6 +105,15 @@ subsystem access. Only the target provides a PTY for `wish xssh`. Stored
 jump routes are still used; neither the caller's nor the Hub's agent is
 forwarded or used to authenticate to the target.
 
+`wish cp` relays the native rsync protocol per transfer to one named active
+target. It does not expose an SSH subsystem, an rsync daemon, arbitrary
+target arguments, port forwarding, or a Hub filesystem operand. The Hub
+does not run rsync or store the payload; the caller and the target run
+their own rsync binaries and perform all filesystem I/O. Keep both
+binaries security-patched. The target account's filesystem permissions are
+the boundary; this is not a path sandbox on the target. A failed or revoked
+transfer can leave files that rsync had already copied or replaced.
+
 Pin the separate Wish host key in the caller's `~/.ssh/known_hosts`
 (`%USERPROFILE%\.ssh\known_hosts` on Windows) using the public key and
 fingerprint from a trusted administrator. If set,
@@ -113,8 +123,8 @@ enforces strict verification against this one file and the label from
 the configured Wish address (`WARDEN_WISH_ADDR` or `wish_addr` in
 `client.json`). It does not take host trust from SSH config, global files,
 DNS, host-key commands, GSSAPI key exchange, or an existing multiplexed
-connection. Outbound SSH host trust is separate. Wish SSH commands and the
-configured SSH tunnels used by `wish db` read the administrator's service-account
+connection. Outbound SSH host trust is separate. Wish SSH commands, `wish cp`,
+and the configured SSH tunnels used by `wish db` read the administrator's service-account
 `~/.ssh/known_hosts`. Wish never creates, edits or replaces that file. On Linux,
 they also check the service account's
 `~/.warden-wish/approved_hosts`. An absent source is not a veto, but an

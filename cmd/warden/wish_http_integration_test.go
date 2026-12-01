@@ -38,7 +38,7 @@ type wishDataJourney struct {
 	caller ssh.Signer
 }
 
-func startWishDataJourney(t *testing.T, seed func(*store.Store, string)) wishDataJourney {
+func startWishDataJourney(t *testing.T, seed func(*store.Store, string), serverEnv ...string) wishDataJourney {
 	t.Helper()
 	dir := t.TempDir()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
@@ -58,13 +58,13 @@ func startWishDataJourney(t *testing.T, seed func(*store.Store, string)) wishDat
 	_, rawPort, _ := net.SplitHostPort(addr)
 	port, _ := strconv.Atoi(rawPort)
 	settings := "http://" + httpAddr + "/api/v1/settings/wish"
-	log, _ := startWishProcess(t, ctx, serverBin, []string{
+	log, _ := startWishProcess(t, ctx, serverBin, append([]string{
 		"HOME=" + dir, "USERPROFILE=" + dir,
 		"WARDEN_SERVER_CONFIG=" + wishTestFile(t, dir, "server.json", []byte("{}")),
 		"WARDEN_SERVER_LISTEN_ADDR=" + httpAddr,
 		"WARDEN_SERVER_DB_PATH=" + filepath.Join(dir, "warden.db"),
 		"WARDEN_SERVER_MASTER_KEY_PATH=" + wishTestFile(t, dir, "master.key", make([]byte, 32)),
-	})
+	}, serverEnv...))
 	waitForWishHTTP(t, log, settings)
 	caller, key := wishTestKey(t)
 	requestWishSettings(t, http.MethodPost, settings+"/keys", map[string]any{"name": "data", "public_key": string(ssh.MarshalAuthorizedKey(caller.PublicKey()))}, http.StatusCreated)
