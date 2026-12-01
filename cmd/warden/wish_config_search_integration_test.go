@@ -25,7 +25,7 @@ func TestWishConfigSearchLoopback(t *testing.T) {
 	journey := startWishDataJourney(t, func(s *store.Store, _ string) {
 		ctx := context.Background()
 		for _, p := range []model.SSHProfile{
-			{Name: "aaa-production", Host: "edge.fixture.invalid", Note: "displayonly\n\x1b[2J\u0085", Password: []byte("onlysshpassword")},
+			{Name: "aaa-production", Host: "edge.fixture.invalid", Note: "displayonly\n\x1b[2J\u0085 日本語\u202e", Password: []byte("onlysshpassword")},
 			{Name: "prod", Host: "jump.hiddenzone.invalid", Password: []byte("onlysshpassword"), ProxyHost: "onlyproxyhost.invalid", ProxyPort: 3128, ProxyUsername: "onlyproxyuser", ProxyPassword: []byte("onlyproxypassword"), DefaultDir: "/onlydefaultdir"},
 			{Name: "retired-archivemarker", Host: "prod.archivemarker.invalid"},
 		} {
@@ -41,14 +41,14 @@ func TestWishConfigSearchLoopback(t *testing.T) {
 			}
 		}
 		db, err := s.CreateDB(ctx, model.DBProfile{
-			Name: "reporting", Host: "db.prod.invalid", Port: 3306, Username: "onlydbuser",
+			Name: "reporting", Host: "db.prod.invalid:3306:3306", Port: 3306, Username: "onlydbuser",
 			Password: []byte("onlydbpassword"), Note: "displayonly", SSHConnectionID: 2,
 			Databases: []model.DatabaseInfo{{Name: "other", IsDefault: true}, {Name: "analytics"}},
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
-		db.Name, db.SSHConnectionID = "legacy-prod", 3
+		db.Name, db.Host, db.SSHConnectionID = "legacy-prod", "db.prod.invalid", 3
 		db.Databases = []model.DatabaseInfo{{Name: "analytics", IsDefault: true}}
 		db, err = s.CreateDB(ctx, db)
 		if err != nil {
@@ -77,16 +77,23 @@ func TestWishConfigSearchLoopback(t *testing.T) {
 			}
 		}
 	})
-	const bullets = "SSH\n- prod — jump.*\n- aaa-production — edge.* — Note: displayonly\\n\\x1b[2J\\u0085\n\n" +
+	const bullets = "SSH\n- prod — jump.*\n- aaa-production — edge.* — Note: displayonly\\n\\x1b[2J\\u0085 日本語\\u202e\n\n" +
 		"DB\n- legacy-prod/analytics — db.*/analytics — SSH: unavailable (id: 3) — Note: displayonly\n" +
-		"- reporting/analytics — db.*/analytics — SSH: prod — Note: displayonly\n" +
-		"- reporting/other — db.*/other — SSH: prod — Note: displayonly\n\n" +
+		"- reporting/analytics — <invalid host>/analytics — SSH: prod — Note: displayonly\n" +
+		"- reporting/other — <invalid host>/other — SSH: prod — Note: displayonly\n\n" +
 		"HTTP\n- prod-service — https://api.*:8443 — Note: displayonly\n"
+	const tree = "SSH\n├── prod — jump.*\n└── aaa-production — edge.* — Note: displayonly\\n\\x1b[2J\\u0085 日本語\\u202e\n\n" +
+		"DB\n├── legacy-prod/analytics — db.*/analytics — SSH: unavailable (id: 3) — Note: displayonly\n" +
+		"├── reporting/analytics — <invalid host>/analytics — SSH: prod — Note: displayonly\n" +
+		"└── reporting/other — <invalid host>/other — SSH: prod — Note: displayonly\n\n" +
+		"HTTP\n└── prod-service — https://api.*:8443 — Note: displayonly\n"
 	legacyConfig := wishTestFile(t, t.TempDir(), "legacy.json",
 		[]byte(fmt.Sprintf(`{"api_base_url":%q}`, strings.TrimSuffix(journey.url, "/api/v1/settings/wish"))))
-	code, out, stderr := journey.invoke(t, nil, "--config", legacyConfig, "-n", "config", "search", "prod analytcs")
-	if code != 0 || string(out) != bullets || stderr != "" {
-		t.Fatalf("legacy parity: code=%d stdout=%q stderr=%q", code, out, stderr)
+	for _, tt := range []struct{ flag, want string }{{"-n", bullets}, {"-i", tree}} {
+		code, out, stderr := journey.invoke(t, nil, "--config", legacyConfig, tt.flag, "config", "search", "prod analytcs")
+		if code != 0 || string(out) != tt.want || stderr != "" {
+			t.Fatalf("legacy parity %s: code=%d stdout=%q stderr=%q", tt.flag, code, out, stderr)
+		}
 	}
 
 	// Metadata must still be usable when profile ciphertext cannot decrypt.
@@ -119,11 +126,7 @@ func TestWishConfigSearchLoopback(t *testing.T) {
 		}
 	}
 	assert("prod analytcs", "-n", bullets)
-	assert("prod analytcs", "-i", "SSH\n├── prod — jump.*\n└── aaa-production — edge.* — Note: displayonly\\n\\x1b[2J\\u0085\n\n"+
-		"DB\n├── legacy-prod/analytics — db.*/analytics — SSH: unavailable (id: 3) — Note: displayonly\n"+
-		"├── reporting/analytics — db.*/analytics — SSH: prod — Note: displayonly\n"+
-		"└── reporting/other — db.*/other — SSH: prod — Note: displayonly\n\n"+
-		"HTTP\n└── prod-service — https://api.*:8443 — Note: displayonly\n")
+	assert("prod analytcs", "-i", tree)
 	assert("hiddenzone", "", "SSH\n- prod — jump.*\n")
 	for _, query := range []string{"archivemarker", "displayonly", "onlysshpassword", "onlysshuser", "onlyproxyhost", "onlydefaultdir", "onlydbuser", "onlydbpassword", "onlyhttpuser", "onlyhttppassword", "!!!"} {
 		assert(query, "", "No matching connections.\n")
@@ -144,7 +147,7 @@ func TestWishConfigSearchLoopback(t *testing.T) {
 	}
 	configFile := wishTestFile(t, t.TempDir(), "client.json",
 		[]byte(fmt.Sprintf(`{"wish_addr":%q,"api_base_url":%q}`, journey.addr, trap.URL)))
-	code, out, stderr = configured.invoke(t, nil, "--config", configFile, "-n", "wish", "config", "search", "prod analytcs")
+	code, out, stderr := configured.invoke(t, nil, "--config", configFile, "-n", "wish", "config", "search", "prod analytcs")
 	if code != 0 || string(out) != bullets || stderr != "" || httpCalls.Load() != 0 {
 		t.Fatalf("explicit config: code=%d stdout=%q stderr=%q HTTP calls=%d", code, out, stderr, httpCalls.Load())
 	}

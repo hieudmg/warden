@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -278,14 +280,63 @@ func configSearchMaxDistance(queryLength int) int {
 	return maxDistance
 }
 
+const invalidSearchHost = "<invalid host>"
+
 // maskSearchHost is presentation-only: matching and connection operations use
-// the original profile. Colons identify IPv6 literals, whose dots are not DNS separators.
+// the original profile. Only a verified IPv6 literal bypasses DNS masking.
 func maskSearchHost(host string) string {
-	if hostname, port, err := net.SplitHostPort(host); err == nil {
-		return net.JoinHostPort(maskSearchHost(hostname), port)
-	}
-	if strings.Contains(host, ":") {
+	if ipv6SearchHost(host) {
 		return host
+	}
+	if literal, ok := strings.CutPrefix(host, "["); ok {
+		if literal, ok := strings.CutSuffix(literal, "]"); ok && ipv6SearchHost(literal) {
+			return host
+		}
+	}
+	if hostname, port, err := net.SplitHostPort(host); err == nil {
+		if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
+			return invalidSearchHost
+		}
+		if strings.HasPrefix(host, "[") {
+			if ipv6SearchHost(hostname) {
+				return host
+			}
+			return invalidSearchHost
+		}
+		masked := maskSearchHostname(hostname)
+		if masked == invalidSearchHost {
+			return masked
+		}
+		return net.JoinHostPort(masked, port)
+	}
+	return maskSearchHostname(host)
+}
+
+func ipv6SearchHost(host string) bool {
+	addr, err := netip.ParseAddr(host)
+	if err != nil || !addr.Is6() {
+		return false
+	}
+	// netip accepts opaque zone strings. Limit display to unreserved
+	// characters so a zone cannot smuggle endpoint delimiters.
+	return strings.IndexFunc(addr.Zone(), func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' ||
+			r >= '0' && r <= '9' || r == '-' || r == '_' || r == '.' || r == '~')
+	}) < 0
+}
+
+func maskSearchHostname(host string) string {
+	name := strings.TrimSuffix(host, ".")
+	if len(name) > 253 {
+		return invalidSearchHost
+	}
+	for label := range strings.SplitSeq(name, ".") {
+		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' ||
+			strings.IndexFunc(label, func(r rune) bool {
+				return r != '-' && !unicode.IsLetter(r) && !unicode.IsDigit(r) && !unicode.IsMark(r)
+			}) >= 0 {
+			return invalidSearchHost
+		}
 	}
 	if first, _, ok := strings.Cut(host, "."); ok {
 		return first + ".*"
@@ -298,16 +349,14 @@ func maskSearchOrigin(origin string) string {
 	if err != nil || u.Scheme == "" || u.Host == "" {
 		return origin
 	}
-	host := u.Hostname()
-	masked := maskSearchHost(host)
-	if masked == host {
+	masked := maskSearchHost(u.Host)
+	if masked == invalidSearchHost {
+		return masked
+	}
+	if masked == u.Host {
 		return origin
 	}
-	port := u.Port()
 	u.Host = masked
-	if port != "" {
-		u.Host = net.JoinHostPort(masked, port)
-	}
 	return u.String()
 }
 
@@ -324,7 +373,7 @@ func sanitizeConfigSearchField(value string) string {
 		case '\t':
 			b.WriteString(`\t`)
 		default:
-			if unicode.IsControl(r) {
+			if unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) {
 				fmt.Fprintf(&b, `\u%04x`, r)
 			} else {
 				b.WriteRune(r)

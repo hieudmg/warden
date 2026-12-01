@@ -636,6 +636,47 @@ func TestConfigSearchMaskingPreservesControlEscaping(t *testing.T) {
 	}
 }
 
+func TestConfigSearchRejectsMalformedHostDisplay(t *testing.T) {
+	for _, mode := range []outputMode{outputModeNonInteractive, outputModeInteractive} {
+		for _, host := range []string{
+			"db.internal.example:3306:3306", "db.internal.example:notaport", "db.internal.example:65536",
+			"db.internal.example:+3306", "db.internal.example:0", "db.internal.example:", ":3306", "[db.internal.example]:3306",
+			"[fe80::1%lan0]:bogus", "fe80::1%lan0:bogus", "user@internal.example", "db..internal.example", "/private/path",
+		} {
+			t.Run(fmt.Sprintf("%d/%s", mode, host), func(t *testing.T) {
+				var out bytes.Buffer
+				writeConfigSearchResultsForMode(&out, "profile", nil,
+					[]model.DBConnection{{Name: "profile", Host: host, Databases: []model.DatabaseInfo{{Name: "app"}}}}, mode, nil)
+				prefix := "- "
+				if mode == outputModeInteractive {
+					prefix = "└── "
+				}
+				if want := "DB\n" + prefix + "profile/app — <invalid host>/app\n"; out.String() != want {
+					t.Fatalf("output = %q, want %q", out.String(), want)
+				}
+			})
+		}
+	}
+}
+
+func TestConfigSearchEscapesBidiControls(t *testing.T) {
+	const controls = "\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"
+	const escaped = `\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069`
+	const text = "日本語 العربية فارسی\u200cمتن café"
+	for _, mode := range []outputMode{outputModeNonInteractive, outputModeInteractive} {
+		var out bytes.Buffer
+		writeConfigSearchResultsForMode(&out, "profile",
+			[]model.SSHConnection{{Name: "profile", Host: "localhost", Note: text + controls}}, nil, mode, nil)
+		prefix := "- "
+		if mode == outputModeInteractive {
+			prefix = "└── "
+		}
+		if want := "SSH\n" + prefix + "profile — localhost — Note: " + text + escaped + "\n"; out.String() != want {
+			t.Fatalf("mode %d: output = %q, want %q", mode, out.String(), want)
+		}
+	}
+}
+
 func TestConfigSearchMasksDisplayOnly(t *testing.T) {
 	for _, mode := range []outputMode{outputModeNonInteractive, outputModeInteractive} {
 		for _, tc := range []struct{ host, origin, maskedHost, maskedOrigin string }{
@@ -645,6 +686,11 @@ func TestConfigSearchMasksDisplayOnly(t *testing.T) {
 			{"db.example.com:3306", "https://api.example.com", "db.*:3306", "https://api.*"},
 			{"[2001:db8::1]:22", "http://[2001:db8::1]", "[2001:db8::1]:22", "http://[2001:db8::1]"},
 			{"2001:db8::1", "https://[2001:db8::1]:8443", "2001:db8::1", "https://[2001:db8::1]:8443"},
+			{"fe80::1%eth0.1", "http://[fe80::1%25eth0.1]", "fe80::1%eth0.1", "http://[fe80::1%25eth0.1]"},
+			{"[fe80::1%eth0.1]:22", "http://[fe80::1%25eth0.1]:80", "[fe80::1%eth0.1]:22", "http://[fe80::1%25eth0.1]:80"},
+			{"[fe80::1]", "http://[fe80::1]", "[fe80::1]", "http://[fe80::1]"},
+			{"db.hidden.example.:3306", "https://api.hidden.example.", "db.*:3306", "https://api.*"},
+			{"büro.hidden.example", "https://api.hidden.example", "büro.*", "https://api.*"},
 			{"::ffff:192.0.2.1", "http://[::ffff:192.0.2.1]", "::ffff:192.0.2.1", "http://[::ffff:192.0.2.1]"},
 		} {
 			t.Run(fmt.Sprintf("%d/%s", mode, tc.host), func(t *testing.T) {
@@ -884,10 +930,10 @@ func TestWriteConfigSearchResultsIgnoresLegacyDatabaseFieldWithoutCanonicalList(
 func TestWriteConfigSearchResultsEscapesControlCharacters(t *testing.T) {
 	var stdout bytes.Buffer
 	writeConfigSearchResults(&stdout, "bad", []model.SSHConnection{{
-		ID: 1, Name: "bad\nname", Host: "host\x1b[2J\b\u0085",
+		ID: 1, Name: "bad\nname", Host: "host", Note: "note\x1b[2J\b\u0085",
 	}}, nil, nil)
 
-	const want = "SSH\n└── bad\\nname — host\\x1b[2J\\u0008\\u0085\n"
+	const want = "SSH\n└── bad\\nname — host — Note: note\\x1b[2J\\u0008\\u0085\n"
 	if stdout.String() != want {
 		t.Errorf("stdout = %q, want %q", stdout.String(), want)
 	}
