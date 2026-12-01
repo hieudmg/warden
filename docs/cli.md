@@ -12,6 +12,7 @@ warden [-n|--non-interactive|-i|--interactive] ssh <connection> <command>
 warden wish ssh <connection> <command>
 warden wish xssh [connection]
 warden wish cp [--] <source> <destination>
+warden [-n|-i] wish port-watch <active-SSH-profile> <port-ranges>
 warden [-n|-i] wish db <profile>[/database] "SQL"
 warden wish http [--content-type TYPE] METHOD CONNECTION PATH [BODY]
 warden [-n|-i] wish config search <query>
@@ -217,8 +218,9 @@ On Linux servers, the first time `wish xssh` sees an unknown target or jump
 key, compare the displayed SHA256 fingerprint to a trusted source before
 answering `yes` or typing that fingerprint. The Hub saves the exact pin in
 the service account's `~/.warden-wish/approved_hosts` before authenticating
-to that hop. Wish SSH commands, `wish cp`, and `wish db` tunnels read those pins and the administrator's
-`~/.ssh/known_hosts`; Wish never updates the administrator's file. Changed,
+to that hop. Wish SSH commands, `wish cp`, `wish port-watch`, and `wish db`
+tunnels read those pins and the administrator's `~/.ssh/known_hosts`;
+Wish never updates the administrator's file. Changed,
 revoked, conflicting, declined, or unstorable keys are not accepted.
 Non-Linux server builds require verified manual pins.
 
@@ -279,6 +281,33 @@ option. Check trailing slashes and destination parent directories on a
 disposable path first. Use two explicit copies via a caller-controlled
 temporary directory or keep the legacy command for remote-to-remote transfers.
 There is no staged Hub copy.
+
+### Watch TCP ports through Wish
+
+```sh
+warden wish port-watch prod 3000,5000-5010
+```
+
+Requires Warden 0.39.0 or later on the caller and Hub, native OpenSSH with
+noninteractive authentication to Wish (an enrolled key usable with no prompt),
+and a Linux target with `ss`. Pin the Wish listener on the caller and the
+target and any jump hosts on the Hub. The profile name must exactly match
+an active SSH profile. A comma-separated list of ports or inclusive ranges
+(1–65535) is required; there is no default range or target-address operand.
+
+The Hub watches the target's IPv4 TCP listeners on `127.0.0.1` and IPv4
+wildcard binds about every two seconds. The caller binds the **same** port on
+`127.0.0.1` only. Local listeners appear and disappear with the target
+listeners; a busy local port is reported and retried without stopping the
+watch. There is no local-port override. Target credentials stay on the Hub.
+
+The full-screen view has the same columns, best-effort process names,
+scrolling, closed rows, and clickable URLs as local port-watch. Redirected
+output or `-n` uses the plain forwarding log. Use `q` in the view or Ctrl-C
+to stop. Stopping, disconnecting, disabling Wish, or revoking the enrolled
+key closes the local listeners and active relays. A remote watch failure
+returns 1; invalid arguments return 2. Legacy `warden port-watch` is
+unchanged. See [Wish security](security.md#wish-ssh-listener-experimental).
 
 ## Database targets
 

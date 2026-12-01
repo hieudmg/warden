@@ -950,6 +950,8 @@ Commands:
   wish xssh [connection]     Open a target shell or pick a profile through Wish
   wish cp <source> <destination>
                              Copy files/directories through Wish using native rsync
+  wish port-watch <active-SSH-profile> <port-ranges>
+                             Watch and relay selected target TCP listeners through Wish
   wish config search <query> Discover active connection targets through Wish
   wish db <profile>[/database] "SQL"
                              Execute SQL using Hub-held credentials through Wish

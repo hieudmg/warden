@@ -1444,6 +1444,7 @@ type cliTestSSHServer struct {
 	execEnv      []string
 	execThrottle time.Duration
 	stallSession func(connDone <-chan struct{}) bool
+	directTCPIP  func(ssh.NewChannel)
 }
 
 func newCLITestSSHServer(t *testing.T, password string, configure ...func(*cliTestSSHServer)) *cliTestSSHServer {
@@ -1507,6 +1508,10 @@ func (s *cliTestSSHServer) handleConn(conn net.Conn, cfg *ssh.ServerConfig) {
 	defer close(done)
 	go ssh.DiscardRequests(reqs)
 	for newCh := range chans {
+		if newCh.ChannelType() == "direct-tcpip" && s.directTCPIP != nil {
+			go s.directTCPIP(newCh)
+			continue
+		}
 		if newCh.ChannelType() != "session" {
 			newCh.Reject(ssh.UnknownChannelType, "unsupported")
 			continue

@@ -85,8 +85,9 @@ No OS authorized-keys files, login credentials, passwords, certificates, or
 per-profile ACLs are used for Wish caller authentication.
 
 **Every enrolled key can use every active profile:** run commands or open
-shells on SSH targets; read and write files with `wish cp`; run SQL
-(including writes and DDL); and send HTTP
+shells on SSH targets; read and write files with `wish cp`; reach eligible
+target loopback services with `wish port-watch`; run SQL (including writes
+and DDL); and send HTTP
 requests (including writes). Target permissions are those of the saved
 credentials; Wish does not add per-profile or read-only restrictions. The
 hosted picker also shows active SSH profile names, groups, hosts and ports
@@ -114,6 +115,24 @@ binaries security-patched. The target account's filesystem permissions are
 the boundary; this is not a path sandbox on the target. A failed or revoked
 transfer can leave files that rsync had already copied or replaced.
 
+`wish port-watch` resolves one named active SSH profile per watch. Only
+Hub-observed IPv4 loopback or IPv4 wildcard TCP listeners in the caller's
+explicit ranges are eligible. Each relay uses native OpenSSH without a PTY,
+and requires a live watch ID, the same verified enrolled key, and a fresh
+port grant. The Hub chooses the fixed destination `127.0.0.1:PORT` on the
+target. The protocol does not accept a host, command, tunnel, or alternate
+destination, and does not expose general SSH forwarding. A grant is based on
+a recent scan, not an assertion of service identity; a different service
+can start on the same port between scans. The caller's local listener is
+loopback-only but does not authenticate other processes on that machine.
+
+Watches do not share target SSH connections. Limits are eight watches per
+Hub, 256 matching ports per watch, and 32 concurrent relay streams per
+watch. Setup and shutdown are bounded; a stalled target SSH channel may
+terminate its own watch. Key revocation, listener shutdown, or control
+disconnect cancels that watch and its streams. Other watches stay
+independent, though their local binds can conflict on the same machine.
+
 Pin the separate Wish host key in the caller's `~/.ssh/known_hosts`
 (`%USERPROFILE%\.ssh\known_hosts` on Windows) using the public key and
 fingerprint from a trusted administrator. If set,
@@ -124,7 +143,8 @@ the configured Wish address (`WARDEN_WISH_ADDR` or `wish_addr` in
 `client.json`). It does not take host trust from SSH config, global files,
 DNS, host-key commands, GSSAPI key exchange, or an existing multiplexed
 connection. Outbound SSH host trust is separate. Wish SSH commands, `wish cp`,
-and the configured SSH tunnels used by `wish db` read the administrator's service-account
+`wish port-watch`, and the configured SSH tunnels used by `wish db` read the
+administrator's service-account
 `~/.ssh/known_hosts`. Wish never creates, edits or replaces that file. On Linux,
 they also check the service account's
 `~/.warden-wish/approved_hosts`. An absent source is not a veto, but an

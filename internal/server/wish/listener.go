@@ -55,10 +55,11 @@ type listener struct {
 	server      *charmssh.Server
 	authTimeout time.Duration
 
-	mu      sync.Mutex // Shared by accept, verified authentication and policy changes.
-	stopped bool
-	keys    map[string]bool
-	conns   map[*callerConn]struct{}
+	mu          sync.Mutex // Shared by accept, verified authentication and policy changes.
+	stopped     bool
+	keys        map[string]bool
+	conns       map[*callerConn]struct{}
+	portWatches map[wishwire.PortWatchID]*wishPortWatch
 }
 
 type executeFunc func(context.Context, string, string, io.Writer, io.Writer) int

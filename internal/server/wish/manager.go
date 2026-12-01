@@ -51,6 +51,7 @@ type Manager struct {
 	resolver         *profiles.Resolver
 	streamDBQuery    func(context.Context, model.DBBundle, string, *clientdb.HostedRoute, func([]string) error) error
 	dataSlots        chan struct{}
+	portWatchSlots   chan struct{}
 	host             string
 	httpPort         int
 
@@ -71,7 +72,7 @@ func NewManager(ctx context.Context, s *store.Store, httpAddr string) *Manager {
 	m := &Manager{
 		store: s, resolveSSHBundle: resolver.ResolveSSHBundle, resolver: resolver, host: host, httpPort: port,
 		profiles: profiles.New(s, audit.New(s)), streamDBQuery: clientdb.StreamHostedQuery,
-		dataSlots: make(chan struct{}, maxWishDataOperations),
+		dataSlots: make(chan struct{}, maxWishDataOperations), portWatchSlots: make(chan struct{}, maxWishPortWatches),
 	}
 	authority, err := s.AcquireWishAuthority(ctx)
 	if err != nil {

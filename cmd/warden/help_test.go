@@ -174,11 +174,12 @@ func TestClientHelpGuidesConsumers(t *testing.T) {
 		command []string
 		want    []string
 	}{
-		{nil, []string{"Commands:", "Global flags (before the command):", "For agents and scripts:", `warden -n config search "production"`, "do not guess", "Exit status:", "warden <command> --help", "wish cp"}},
+		{nil, []string{"Commands:", "Global flags (before the command):", "For agents and scripts:", `warden -n config search "production"`, "do not guess", "Exit status:", "warden <command> --help", "wish cp", "wish port-watch"}},
 		{[]string{"ssh"}, []string{"Run one remote command", "exact configured SSH connection name", `warden -n ssh prod "uname -a"`, "one quoted argument", "remote command's exit status"}},
 		{[]string{"wish", "http"}, []string{"--content-type TYPE", "Terminal input is never read", "2 MiB", "Every enrolled Wish key"}},
-		{[]string{"wish"}, []string{"wish config search <query>", "wish cp [--] <source> <destination>"}},
+		{[]string{"wish"}, []string{"wish config search <query>", "wish cp [--] <source> <destination>", "wish port-watch"}},
 		{[]string{"wish", "cp"}, []string{"PROFILE:PATH", "native OpenSSH", "native rsync", "trailing slash", "No fallback"}},
+		{[]string{"wish", "port-watch"}, []string{"<active-SSH-profile>", "3000,5000-5010", "127.0.0.1", "Linux ss", "native OpenSSH", "Ctrl-C"}},
 		{[]string{"wish", "config"}, []string{"wish config search <query>", "native OpenSSH"}},
 		{[]string{"wish", "config", "search"}, []string{"[-n|-i]", "Notes are display-only", "No matching connections."}},
 		{[]string{"wish", "db"}, []string{"[-n|-i]", "<profile>[/database]", "saved default", "Every enrolled Wish key"}},
