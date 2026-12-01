@@ -146,7 +146,10 @@ warden report create <project> \
 # Interactive SSH picker.
 warden xssh
 
-# Copy files through configured hosts.
+# Copy through Wish with native rsync on the caller and target.
+warden wish cp ./release.tar prod:/srv/releases/
+
+# Legacy copy (uses SFTP by default).
 warden cp ./release.tar prod:/srv/releases/
 
 # Watch and forward remote listeners (Linux target with ss required).

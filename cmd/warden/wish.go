@@ -21,6 +21,9 @@ import (
 )
 
 func runWish(args []string, stdout, stderr io.Writer, opts config.ClientOptions, mode outputMode) int {
+	if len(args) > 0 && args[0] == "cp" {
+		return runWishCP(args[1:], stdout, stderr, opts)
+	}
 	if len(args) > 0 && args[0] == "http" {
 		return runWishHTTP(args[1:], os.Stdin, stdout, stderr, opts)
 	}
@@ -33,6 +36,7 @@ func runWish(args []string, stdout, stderr io.Writer, opts config.ClientOptions,
 	const usage = `Usage:
   warden wish ssh <connection> <command>
   warden wish xssh [connection]
+  warden wish cp [--] <source> <destination>
   warden [-n|-i] wish db <profile>[/database] "SQL"
   warden wish http [--content-type TYPE] METHOD CONNECTION PATH [BODY]
   warden [-n|-i] wish config search <query>`
@@ -61,7 +65,8 @@ and opens a shell on the target, not the Hub. Omit the connection to pick
 an active profile; Escape or Ctrl-C exits the picker. On Linux servers only
 wish xssh can approve an unknown target or jump host key. It saves approvals
 in ~/.warden-wish/approved_hosts, not the administrator's known_hosts.
-wish db, wish http, and wish config search use no PTY or shell.
+wish db, wish http, wish config search, and wish cp use no Hub shell or PTY.
+wish cp needs native rsync on the caller and target, not the Hub.
 Run each with --help for details.
 No Wish command forwards your agent or uses the Hub HTTP API.
 `)
@@ -118,6 +123,28 @@ func runWishData(request string, stdin io.Reader, stdout, stderr io.Writer, opts
 }
 
 func runWishSSHProcess(ctx context.Context, request string, stdin io.Reader, pty bool, stdout, stderr io.Writer, opts config.ClientOptions) (int, error) {
+	native, err := wishOpenSSHCommand(opts, stdin != nil, pty)
+	if err != nil {
+		return 1, err
+	}
+	cmd := exec.CommandContext(ctx, native.path, append(native.args, native.host, request)...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stderr
+	if err := cmd.Run(); err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) && exit.ExitCode() > 0 {
+			return exit.ExitCode(), nil
+		}
+		return 1, fmt.Errorf("run OpenSSH: %w", err)
+	}
+	return 0, nil
+}
+
+type wishSSHCommand struct {
+	path, host string
+	args       []string // Ends with "--", before hostname and remote command.
+}
+
+func wishOpenSSHCommand(opts config.ClientOptions, stdin, pty bool) (wishSSHCommand, error) {
 	lookupEnv := opts.LookupEnv
 	const addrEnv = "WARDEN_WISH_ADDR"
 	addr, overridden := lookupEnv(addrEnv)
@@ -126,17 +153,17 @@ func runWishSSHProcess(ctx context.Context, request string, stdin io.Reader, pty
 		var err error
 		addr, err = config.LoadWishAddr(opts)
 		if err != nil {
-			return 1, err
+			return wishSSHCommand{}, err
 		}
 		if addr == "" {
-			return 1, fmt.Errorf("set wish_addr in client.json or set %s to the Wish server's host:port", addrEnv)
+			return wishSSHCommand{}, fmt.Errorf("set wish_addr in client.json or set %s to the Wish server's host:port", addrEnv)
 		}
 		setting = "wish_addr"
 	}
 	host, port, err := net.SplitHostPort(strings.TrimSpace(addr))
 	n, nErr := strconv.Atoi(port)
 	if err != nil || !validWishSSHHost(host) || nErr != nil || n < 1 || n > 65535 {
-		return 1, fmt.Errorf("%s must be a hostname or IP address with port 1–65535 (use brackets for IPv6)", setting)
+		return wishSSHCommand{}, fmt.Errorf("%s must be a hostname or IP address with port 1–65535 (use brackets for IPv6)", setting)
 	}
 	port = strconv.Itoa(n)
 	// Bind trust to the supplied address, even if SSH config maps it to a
@@ -152,13 +179,13 @@ func runWishSSHProcess(ctx context.Context, request string, stdin io.Reader, pty
 	if !overridden {
 		knownHostsPath = clientssh.DefaultKnownHostsPath()
 		if knownHostsPath == "" {
-			return 1, fmt.Errorf("cannot determine Wish known_hosts path; set %s or configure your home directory", trustEnv)
+			return wishSSHCommand{}, fmt.Errorf("cannot determine Wish known_hosts path; set %s or configure your home directory", trustEnv)
 		}
 		trustFile = "default Wish known_hosts"
 	}
 	knownHostsPath, err = wishSSHFilePath(knownHostsPath, trustFile)
 	if err != nil {
-		return 1, err
+		return wishSSHCommand{}, err
 	}
 	// OpenSSH parses this -o value as a list of paths and expands tokens.
 	// Quote it as one literal filename, independently of OS argument quoting.
@@ -167,7 +194,7 @@ func runWishSSHProcess(ctx context.Context, request string, stdin io.Reader, pty
 	ttyArgs := []string{"-T", "-n"}
 	if pty {
 		ttyArgs = []string{"-tt", "-o", "StdinNull=no"}
-	} else if stdin != nil {
+	} else if stdin {
 		ttyArgs = []string{"-T", "-o", "StdinNull=no"}
 	}
 	args := append(ttyArgs,
@@ -199,15 +226,15 @@ func runWishSSHProcess(ctx context.Context, request string, stdin io.Reader, pty
 	if path, set := lookupEnv(keyEnv); set {
 		path, err := wishSSHFilePath(path, keyEnv)
 		if err != nil {
-			return 1, err
+			return wishSSHCommand{}, err
 		}
 		// -i checks the literal filename before OpenSSH's token expansion.
 		if strings.Contains(path, "%") {
-			return 1, fmt.Errorf("%s path must not contain %%", keyEnv)
+			return wishSSHCommand{}, fmt.Errorf("%s path must not contain %%", keyEnv)
 		}
 		args = append(args, "-i", path)
 	}
-	args = append(args, "--", host, request)
+	args = append(args, "--")
 
 	sshName := "ssh"
 	if runtime.GOOS == "windows" {
@@ -215,18 +242,9 @@ func runWishSSHProcess(ctx context.Context, request string, stdin io.Reader, pty
 	}
 	sshPath, err := exec.LookPath(sshName)
 	if err != nil {
-		return 1, fmt.Errorf("find %s on PATH: %w. Install OpenSSH and make sure %s is on PATH", sshName, err, sshName)
+		return wishSSHCommand{}, fmt.Errorf("find %s on PATH: %w. Install OpenSSH and make sure %s is on PATH", sshName, err, sshName)
 	}
-	cmd := exec.CommandContext(ctx, sshPath, args...)
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stderr
-	if err := cmd.Run(); err != nil {
-		var exit *exec.ExitError
-		if errors.As(err, &exit) && exit.ExitCode() > 0 {
-			return exit.ExitCode(), nil
-		}
-		return 1, fmt.Errorf("run OpenSSH: %w", err)
-	}
-	return 0, nil
+	return wishSSHCommand{path: sshPath, host: host, args: args}, nil
 }
 
 func wishSSHFilePath(path, setting string) (string, error) {

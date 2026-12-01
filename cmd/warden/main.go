@@ -948,6 +948,8 @@ Commands:
   wish ssh <connection> <command>
                              Run one target command through experimental Wish
   wish xssh [connection]     Open a target shell or pick a profile through Wish
+  wish cp <source> <destination>
+                             Copy files/directories through Wish using native rsync
   wish config search <query> Discover active connection targets through Wish
   wish db <profile>[/database] "SQL"
                              Execute SQL using Hub-held credentials through Wish

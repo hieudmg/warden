@@ -17,13 +17,13 @@ const (
 	wishDataIOTimeout     = 15 * time.Second
 )
 
-type dataFunc func(context.Context, *callerConn, string, ssh.Channel) int
+type dataFunc func(context.Context, *callerConn, string, ssh.Channel, func(int))
 
 func isDataCommand(command string) bool {
-	return command == wishwire.HTTPExec || command == wishwire.DBExec || command == wishwire.ConfigSearchExec
+	return command == wishwire.HTTPExec || command == wishwire.DBExec || command == wishwire.ConfigSearchExec || wishwire.IsCopyExec(command)
 }
 
-func (m *Manager) serveData(ctx context.Context, conn *callerConn, command string, ch ssh.Channel) int {
+func (m *Manager) serveData(ctx context.Context, conn *callerConn, command string, ch ssh.Channel, finish func(int)) {
 	stdout := dataWriter{conn, ch}
 	stderr := dataWriter{conn, ch.Stderr()}
 	select {
@@ -31,17 +31,28 @@ func (m *Manager) serveData(ctx context.Context, conn *callerConn, command strin
 		defer func() { <-m.dataSlots }()
 	default:
 		fmt.Fprintln(stderr, "Wish data commands are busy")
-		return 1
+		finish(1)
+		return
 	}
 	switch command {
 	case wishwire.DBExec:
-		return m.serveDB(ctx, conn, ch, stdout, stderr)
+		finish(m.serveDB(ctx, conn, ch, stdout, stderr))
 	case wishwire.HTTPExec:
-		return m.serveHTTP(ctx, conn, ch, stdout, stderr)
+		finish(m.serveHTTP(ctx, conn, ch, stdout, stderr))
 	case wishwire.ConfigSearchExec:
-		return m.serveConfigSearch(ctx, conn, ch, stdout, stderr)
+		finish(m.serveConfigSearch(ctx, conn, ch, stdout, stderr))
 	default:
-		return 2
+		if wishwire.IsCopyExec(command) {
+			status, join := m.serveCopy(ctx, conn, command, ch, stdout, stderr)
+			// Close the channel before joining the caller input pump, while
+			// still holding its admission slot.
+			if join != nil {
+				defer join()
+			}
+			finish(status)
+			return
+		}
+		finish(2)
 	}
 }
 
