@@ -134,6 +134,9 @@ warden http POST service /v1/items '{"name":"item"}'
 # Search connection names, hosts/origins, and database names.
 warden config search "production"
 
+# Search active profiles through an enrolled Wish listener (no Hub HTTP API).
+warden -n wish config search "production"
+
 # Record an immutable development report.
 warden report create <project> \
   --title "deployed" \

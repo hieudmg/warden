@@ -614,6 +614,10 @@ func emptyLookupEnv(string) (string, bool) {
 	return "", false
 }
 
+func writeConfigSearchResults(w io.Writer, query string, sshConns []model.SSHConnection, dbConns []model.DBConnection, httpConns []model.HTTPConnection) {
+	writeConfigSearchResultsForMode(w, query, sshConns, dbConns, outputModeInteractive, httpConns)
+}
+
 func TestConfigSearchMaskingPreservesControlEscaping(t *testing.T) {
 	for _, mode := range []outputMode{outputModeNonInteractive, outputModeInteractive} {
 		var out bytes.Buffer

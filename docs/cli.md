@@ -13,6 +13,7 @@ warden wish ssh <connection> <command>
 warden wish xssh [connection]
 warden [-n|-i] wish db <profile>[/database] "SQL"
 warden wish http [--content-type TYPE] METHOD CONNECTION PATH [BODY]
+warden [-n|-i] wish config search <query>
 warden [-n|--non-interactive|-i|--interactive] db <connection> <sql>
 warden [-n|--non-interactive|-i|--interactive] db <connection>/<database> <sql>
 warden http [--content-type TYPE] METHOD CONNECTION PATH [BODY]
@@ -46,8 +47,9 @@ words in name and host/origin. Database profiles also search configured database
 names. Matching tolerates bounded typos, retains partial matches, and ranks
 sections independently. Interactive output uses a tree; non-interactive output
 keeps the `SSH`, `DB` and `HTTP` sections and renders each result as a bullet
-list. HTTP notes are display-only, not matched; saved credentials are neither
-fetched nor searched.
+list. Notes in all sections are display-only, not matched; saved credentials
+are neither returned nor searched. For the same search over native OpenSSH, use
+[`warden wish config search`](#wish-ssh-commands-experimental).
 
 ## HTTP requests
 
@@ -147,6 +149,7 @@ warden wish xssh
 warden -n wish db app/audit 'SELECT id FROM events'
 warden wish http GET service '/v1/items?limit=10'
 warden wish http POST service /v1/items < request.json
+warden -n wish config search "production"
 ```
 
 The caller connects as `warden` on the selected Wish port. All Wish commands
@@ -188,6 +191,19 @@ and configured local/remote commands. None calls the Hub HTTP API.
   Limits are 1 MiB in, 2 MiB out, and 15 seconds for the Hub operation. The
   upstream response bytes go unchanged to stdout, including on non-2xx;
   non-2xx prints the status on stderr and exits 1.
+
+- `wish config search` matches active SSH, DB and HTTP profiles with the same
+  ranking and display as `config search`. Quote one non-empty query (up to 256
+  bytes). Matching uses names, full hosts/origins and configured database names;
+  output masks dotted hosts, preserves dotless hosts and IPv6 literals, and may
+  include notes and DB tunnel labels. Notes are never matched. Use `-n` for
+  bullets or `-i` for a tree; both use a non-PTY channel. No matches prints
+  `No matching connections.` and exits 0. Invalid usage exits 2; server-side
+  search failures (including metadata, work or result limits) exit 1, without
+  partial results on limit errors. Output is limited to 2 MiB. Search does not
+  connect to targets or decrypt their credentials, and uses the same Wish
+  address and keys as the other Wish commands. It needs Warden 0.37.0 or later
+  on client and Hub.
 
 `wish db` and `wish http` need Warden 0.36.0 or later on client and Hub.
 They use a non-PTY SSH channel and never start a shell. **An enrolled key

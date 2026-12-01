@@ -89,8 +89,13 @@ shells on SSH targets; run SQL (including writes and DDL); and send HTTP
 requests (including writes). Target permissions are those of the saved
 credentials; Wish does not add per-profile or read-only restrictions. The
 hosted picker also shows active SSH profile names, groups, hosts and ports
-to enrolled callers, not notes or credentials. Treat enrollment and private
-key custody as granting all of that access. Revoking a key closes its existing
+to enrolled callers, not notes or credentials. `wish config search` shows
+active SSH, DB and HTTP profile names, masked hosts/origins, database names,
+optional notes and DB tunnel labels. Host masking is display-only: search
+matches full hosts/origins. Keep secrets out of notes and other display
+metadata. The hosted search reads only its allowlisted metadata and does not
+decrypt profile credentials or connect to targets. Treat enrollment and
+private key custody as granting all of that access. Revoking a key closes its existing
 Wish connections; disabling closes all of them. Disconnects cancel hosted
 operations and release connections but cannot guarantee a detached target
 process stopped or that a database or HTTP write did not take effect. There is

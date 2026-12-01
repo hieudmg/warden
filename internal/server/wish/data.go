@@ -20,7 +20,7 @@ const (
 type dataFunc func(context.Context, *callerConn, string, ssh.Channel) int
 
 func isDataCommand(command string) bool {
-	return command == wishwire.HTTPExec || command == wishwire.DBExec
+	return command == wishwire.HTTPExec || command == wishwire.DBExec || command == wishwire.ConfigSearchExec
 }
 
 func (m *Manager) serveData(ctx context.Context, conn *callerConn, command string, ch ssh.Channel) int {
@@ -33,10 +33,16 @@ func (m *Manager) serveData(ctx context.Context, conn *callerConn, command strin
 		fmt.Fprintln(stderr, "Wish data commands are busy")
 		return 1
 	}
-	if command == wishwire.DBExec {
+	switch command {
+	case wishwire.DBExec:
 		return m.serveDB(ctx, conn, ch, stdout, stderr)
+	case wishwire.HTTPExec:
+		return m.serveHTTP(ctx, conn, ch, stdout, stderr)
+	case wishwire.ConfigSearchExec:
+		return m.serveConfigSearch(ctx, conn, ch, stdout, stderr)
+	default:
+		return 2
 	}
-	return m.serveHTTP(ctx, conn, ch, stdout, stderr)
 }
 
 func readDataFrame(ctx context.Context, conn *callerConn, stdin io.Reader, limits ...uint32) ([][]byte, error) {
