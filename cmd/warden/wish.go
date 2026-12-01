@@ -27,11 +27,15 @@ func runWish(args []string, stdout, stderr io.Writer, opts config.ClientOptions,
 	if len(args) > 0 && args[0] == "db" {
 		return runWishDB(args[1:], stdout, stderr, opts, mode)
 	}
+	if len(args) > 0 && args[0] == "config" {
+		return runWishConfig(args[1:], stdout, stderr, opts, mode)
+	}
 	const usage = `Usage:
   warden wish ssh <connection> <command>
   warden wish xssh [connection]
   warden [-n|-i] wish db <profile>[/database] "SQL"
-  warden wish http [--content-type TYPE] METHOD CONNECTION PATH [BODY]`
+  warden wish http [--content-type TYPE] METHOD CONNECTION PATH [BODY]
+  warden [-n|-i] wish config search <query>`
 	if len(args) == 0 || (len(args) == 1 && isHelp(args[0])) ||
 		(len(args) == 2 && (args[0] == "ssh" || args[0] == "xssh") && isHelp(args[1])) {
 		fmt.Fprintln(stdout, usage)
@@ -57,7 +61,8 @@ and opens a shell on the target, not the Hub. Omit the connection to pick
 an active profile; Escape or Ctrl-C exits the picker. On Linux servers only
 wish xssh can approve an unknown target or jump host key. It saves approvals
 in ~/.warden-wish/approved_hosts, not the administrator's known_hosts.
-wish db and wish http use no PTY or shell. Run either with --help for details.
+wish db, wish http, and wish config search use no PTY or shell.
+Run each with --help for details.
 No Wish command forwards your agent or uses the Hub HTTP API.
 `)
 		return 0
