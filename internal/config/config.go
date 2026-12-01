@@ -7,20 +7,16 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"time"
 )
 
 const (
-	defaultListenAddr    = "127.0.0.1:8080"
-	defaultDBPath        = "/var/lib/warden/warden.db"
-	defaultMasterKey     = "/etc/warden/master.key"
-	defaultAPIBaseURL    = "http://127.0.0.1:8080"
-	defaultClientTimeout = 30 * time.Second
+	defaultListenAddr = "127.0.0.1:8080"
+	defaultDBPath     = "/var/lib/warden/warden.db"
+	defaultMasterKey  = "/etc/warden/master.key"
 )
 
 const (
@@ -30,9 +26,7 @@ const (
 	serverMasterKeyEnv = "WARDEN_SERVER_MASTER_KEY_PATH"
 	serverStaticFSEnv  = "WARDEN_SERVER_STATIC_FS"
 
-	clientConfigEnv  = "WARDEN_CLIENT_CONFIG"
-	clientAPIBaseEnv = "WARDEN_CLIENT_API_BASE_URL"
-	clientTimeoutEnv = "WARDEN_CLIENT_TIMEOUT"
+	clientConfigEnv = "WARDEN_CLIENT_CONFIG"
 )
 
 type Server struct {
@@ -40,11 +34,6 @@ type Server struct {
 	DBPath        string
 	MasterKeyPath string
 	StaticFS      string
-}
-
-type Client struct {
-	APIBaseURL string
-	Timeout    time.Duration
 }
 
 type ServerOptions struct {
@@ -73,9 +62,7 @@ type serverFileConfig struct {
 }
 
 type clientFileConfig struct {
-	APIBaseURL *string `json:"api_base_url"`
-	Timeout    *string `json:"timeout"`
-	WishAddr   string  `json:"wish_addr"`
+	WishAddr string `json:"wish_addr"`
 }
 
 func DefaultServer() Server {
@@ -83,13 +70,6 @@ func DefaultServer() Server {
 		ListenAddr:    defaultListenAddr,
 		DBPath:        defaultDBPath,
 		MasterKeyPath: defaultMasterKey,
-	}
-}
-
-func DefaultClient() Client {
-	return Client{
-		APIBaseURL: defaultAPIBaseURL,
-		Timeout:    defaultClientTimeout,
 	}
 }
 
@@ -129,33 +109,7 @@ func LoadServer(opts ServerOptions) (Server, error) {
 	return cfg, nil
 }
 
-func LoadClient(opts ClientOptions) (Client, error) {
-	lookupEnv := opts.LookupEnv
-	if lookupEnv == nil {
-		lookupEnv = os.LookupEnv
-	}
-
-	cfg := DefaultClient()
-	configPath, required, err := clientConfigPath(opts, lookupEnv)
-	if err != nil {
-		return Client{}, err
-	}
-	if err := mergeClientFile(&cfg, configPath, required, opts.readFile); err != nil {
-		return Client{}, err
-	}
-
-	if err := applyClientEnv(&cfg, lookupEnv); err != nil {
-		return Client{}, err
-	}
-	if err := validateClient(&cfg); err != nil {
-		return Client{}, err
-	}
-
-	return cfg, nil
-}
-
-// LoadWishAddr reads wish_addr from the selected client config without applying
-// HTTP client settings.
+// LoadWishAddr reads the explicit Wish listener address from the selected client config.
 func LoadWishAddr(opts ClientOptions) (string, error) {
 	lookupEnv := opts.LookupEnv
 	if lookupEnv == nil {
@@ -230,29 +184,17 @@ func readClientFile(path string, required bool, readFile func(string) ([]byte, e
 		return cfg, err
 	}
 	if err := decodeStrictJSON(data, &cfg); err != nil {
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(data, &fields) == nil {
+			for key := range fields {
+				if strings.EqualFold(key, "api_base_url") || strings.EqualFold(key, "timeout") {
+					return clientFileConfig{}, fmt.Errorf("client config %q uses retired HTTP settings: remove api_base_url and timeout; keep or set wish_addr to the Hub's Wish SSH host:port, not the web URL", path)
+				}
+			}
+		}
 		return clientFileConfig{}, fmt.Errorf("decode client config %q: %w", path, err)
 	}
 	return cfg, nil
-}
-
-func mergeClientFile(cfg *Client, path string, required bool, readFile func(string) ([]byte, error)) error {
-	fileCfg, err := readClientFile(path, required, readFile)
-	if err != nil {
-		return err
-	}
-
-	if fileCfg.APIBaseURL != nil {
-		cfg.APIBaseURL = *fileCfg.APIBaseURL
-	}
-	if fileCfg.Timeout != nil {
-		timeout, err := parseDuration(*fileCfg.Timeout)
-		if err != nil {
-			return fmt.Errorf("parse client timeout: %w", err)
-		}
-		cfg.Timeout = timeout
-	}
-
-	return nil
 }
 
 func readConfigFile(path string, required bool, readFile func(string) ([]byte, error)) ([]byte, error) {
@@ -309,21 +251,6 @@ func applyServerEnv(cfg *Server, lookupEnv func(string) (string, bool)) {
 	}
 }
 
-func applyClientEnv(cfg *Client, lookupEnv func(string) (string, bool)) error {
-	if value, ok := lookupTrimmed(lookupEnv, clientAPIBaseEnv); ok {
-		cfg.APIBaseURL = value
-	}
-	if value, ok := lookupTrimmed(lookupEnv, clientTimeoutEnv); ok {
-		timeout, err := parseDuration(value)
-		if err != nil {
-			return fmt.Errorf("parse client timeout: %w", err)
-		}
-		cfg.Timeout = timeout
-	}
-
-	return nil
-}
-
 func validateServer(cfg Server) error {
 	if err := validateListenAddr(cfg.ListenAddr); err != nil {
 		return err
@@ -333,19 +260,6 @@ func validateServer(cfg Server) error {
 	}
 	if strings.TrimSpace(cfg.MasterKeyPath) == "" {
 		return errors.New("master key path must not be empty")
-	}
-
-	return nil
-}
-
-func validateClient(cfg *Client) error {
-	apiBaseURL, err := validateAPIBaseURL(cfg.APIBaseURL)
-	if err != nil {
-		return err
-	}
-	cfg.APIBaseURL = apiBaseURL
-	if cfg.Timeout <= 0 {
-		return errors.New("timeout must be greater than zero")
 	}
 
 	return nil
@@ -394,41 +308,6 @@ func isAllowedListenHost(host string) bool {
 	_, tailscaleCGNAT, _ := net.ParseCIDR("100.64.0.0/10")
 	_, tailscaleIPv6, _ := net.ParseCIDR("fd7a:115c:a1e0::/48")
 	return tailscaleCGNAT.Contains(ip) || tailscaleIPv6.Contains(ip)
-}
-
-func validateAPIBaseURL(value string) (string, error) {
-	trimmed := strings.TrimSpace(value)
-	if trimmed == "" {
-		return "", errors.New("api base url must not be empty")
-	}
-
-	u, err := url.Parse(trimmed)
-	if err != nil {
-		return "", fmt.Errorf("invalid api base url %q: %w", value, err)
-	}
-	if u.Scheme != "http" && u.Scheme != "https" {
-		return "", fmt.Errorf("invalid api base url %q: scheme must be http or https", value)
-	}
-	if u.Host == "" {
-		return "", fmt.Errorf("invalid api base url %q: host must not be empty", value)
-	}
-	if u.RawQuery != "" || u.Fragment != "" {
-		return "", fmt.Errorf("invalid api base url %q: query and fragment are not supported", value)
-	}
-
-	return strings.TrimRight(trimmed, "/"), nil
-}
-
-func parseDuration(value string) (time.Duration, error) {
-	timeout, err := time.ParseDuration(strings.TrimSpace(value))
-	if err != nil {
-		return 0, fmt.Errorf("invalid timeout %q: %w", value, err)
-	}
-	if timeout <= 0 {
-		return 0, fmt.Errorf("invalid timeout %q: must be greater than zero", value)
-	}
-
-	return timeout, nil
 }
 
 func lookupTrimmed(lookupEnv func(string) (string, bool), key string) (string, bool) {

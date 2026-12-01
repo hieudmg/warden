@@ -6,13 +6,10 @@
 # server on an ephemeral loopback port with a freshly generated master key,
 # and exercises the HTTP API + CLI:
 #   - normal reads redact secrets (has_* markers only)
-#   - transport retrieval returns the decrypted bundle with Cache-Control:
-#     no-store
-#   - a deleted jump reference fails at query time (422 invalid_graph)
-#   - projects and reports persist with server-generated timestamps
-#   - the CLI `warden report create` path works against the live server
+#   - retired client execution/Projects and Reports routes have no handlers
 #   - startup rejects a missing key and a key with unsafe permissions
 #   - no secret string appears anywhere in captured logs/output
+# The native command journeys run separately in ./cmd/warden.
 #
 # Requires: bash 4+, curl, openssl, jq, go, and a Linux host (the server
 # enforces Linux-only master-key validation).
@@ -30,14 +27,6 @@ PORT=""
 log()  { printf '== %s\n' "$*"; }
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 
-# --- Frontend -------------------------------------------------------------
-# The server binary embeds the generated UI, so it must exist before the
-# Go build below. Locked install, tests, and production build happen here.
-log "building frontend"
-npm --prefix "$ROOT/web" ci
-npm --prefix "$ROOT/web" test
-npm --prefix "$ROOT/web" run build
-
 cleanup() {
   if [ -n "$SERVER_PID" ] && kill -0 "$SERVER_PID" 2>/dev/null; then
     kill "$SERVER_PID" 2>/dev/null || true
@@ -46,6 +35,19 @@ cleanup() {
   rm -rf "$WORK"
 }
 trap cleanup EXIT
+
+# --- Frontend -------------------------------------------------------------
+# The server binary embeds the generated UI, so it must exist before the
+# Go build below. Locked install, tests, and production build happen here.
+log "building frontend"
+npm --prefix "$ROOT/web" ci --include=dev
+NODE_ENV=test npm --prefix "$ROOT/web" test
+NODE_ENV=production npm --prefix "$ROOT/web" run build
+
+printf "{}\n" >"$WORK/server.json"
+export WARDEN_SERVER_CONFIG="$WORK/server.json"
+export WARDEN_SERVER_STATIC_FS=""
+
 
 # --- Build binaries ---------------------------------------------------------
 log "building binaries"
@@ -63,7 +65,7 @@ gen_key() { # $1 = path
 }
 
 start_server() { # $1 = port
-  WARDEN_SERVER_LISTEN_ADDR="127.0.0.1:$1" \
+  HOME="$WORK" USERPROFILE="$WORK" WARDEN_SERVER_LISTEN_ADDR="127.0.0.1:$1" \
   WARDEN_SERVER_DB_PATH="$WORK/warden.db" \
   WARDEN_SERVER_MASTER_KEY_PATH="$WORK/master.key" \
     "$WORK/bin/warden-server" serve >"$WORK/server.log" 2>&1 &
@@ -189,38 +191,7 @@ if printf '%s' "$list_json" | grep -qF "$SECRET"; then
   fail "list response leaked the secret"
 fi
 
-# --- Test: transport retrieval ----------------------------------------------
-log "transport returns bundle with no-store"
-transport_headers="$WORK/transport.headers"
-curl -fsS -D "$transport_headers" -o "$WORK/transport.json" \
-  "$API/api/v1/transport/ssh/$E2E_ID"
-grep -qi '^cache-control: no-store' "$transport_headers" \
-  || fail "transport response missing Cache-Control: no-store"
-# []byte fields marshal as base64; decode the password back to bytes.
-transport_secret="$(jq -r '.target.password' "$WORK/transport.json" | base64 -d)"
-[ "$transport_secret" = "$SECRET" ] \
-  || fail "transport bundle secret mismatch (got base64 $(jq -r '.target.password' "$WORK/transport.json"))"
-printf '%s' "$(cat "$WORK/transport.json")" | jq -e '.target.name == "e2e-host"' >/dev/null \
-  || fail "transport bundle target mismatch: $(cat "$WORK/transport.json")"
-
-# --- Test: reports persist (HTTP) -------------------------------------------
-log "deleted jump reference fails at query time"
-jump_json="$(curl -fsS -X POST "$API/api/v1/ssh-connections" \
-  -H 'Content-Type: application/json' \
-  -d '{"name":"e2e-jump","host":"jump.invalid","port":22,"username":"jumpuser","jump_connection_ids":"[]"}')"
-JUMP_ID="$(printf '%s' "$jump_json" | jq -r '.id')"
-jumper_json="$(curl -fsS -X POST "$API/api/v1/ssh-connections" \
-  -H 'Content-Type: application/json' \
-  -d "{\"name\":\"e2e-jumper\",\"host\":\"via.invalid\",\"port\":22,\"username\":\"jumper\",\"jump_connection_ids\":\"[$JUMP_ID]\"}")"
-JUMPER_ID="$(printf '%s' "$jumper_json" | jq -r '.id')"
-curl -fsS -X DELETE "$API/api/v1/ssh-connections/$JUMP_ID" -o /dev/null
-code="$(curl -s -o "$WORK/jump-fail.json" -w '%{http_code}' \
-  "$API/api/v1/transport/ssh/$JUMPER_ID")"
-[ "$code" = "422" ] || fail "transport after jump deletion = HTTP $code, want 422"
-grep -q "does not exist" "$WORK/jump-fail.json" \
-  || fail "jump failure did not mention the missing reference: $(cat "$WORK/jump-fail.json")"
-
-# --- Test: db CRUD redaction + transport bundle -----------------------------
+# --- Test: DB CRUD redaction ----------------------------------------------
 log "create db connection with secret"
 db_create_json="$(
   curl -fsS -X POST "$API/api/v1/db-connections" \
@@ -238,49 +209,26 @@ if printf '%s' "$db_list_json" | grep -qF "$SECRET"; then
   fail "db list response leaked the secret"
 fi
 
-log "db transport returns bundle with no-store"
-db_headers="$WORK/db-transport.headers"
-curl -fsS -D "$db_headers" -o "$WORK/db-transport.json" \
-  "$API/api/v1/transport/db/$DB_ID"
-grep -qi '^cache-control: no-store' "$db_headers" \
-  || fail "db transport response missing Cache-Control: no-store"
-db_transport_secret="$(jq -r '.password' "$WORK/db-transport.json" | base64 -d)"
-[ "$db_transport_secret" = "$SECRET" ] \
-  || fail "db transport bundle secret mismatch (got base64 $(jq -r '.password' "$WORK/db-transport.json"))"
-printf '%s' "$(cat "$WORK/db-transport.json")" | jq -e '.database == "appdb"' >/dev/null \
-  || fail "db transport bundle database mismatch: $(cat "$WORK/db-transport.json")"
-if grep -qF "$SECRET" "$WORK/db-transport.json" 2>/dev/null; then
-  fail "db transport response leaked the secret"
+log "removed HTTP routes return not found"
+not_found() {
+  local method=$1 route=$2 code
+  code="$(curl -sS -o "$WORK/retired.json" -w '%{http_code}' -X "$method" "$API$route")"
+  [ "$code" = 404 ] || fail "$method $route returned $code, want 404"
+  ! grep -qF "$SECRET" "$WORK/retired.json" || fail "$route returned a secret"
+}
+not_found GET "/api/v1/transport/ssh/$E2E_ID"
+not_found GET "/api/v1/transport/db/$DB_ID"
+not_found POST "/api/v1/http-connections/1/request"
+not_found GET "/projects"
+not_found GET "/api/v1/projects"
+not_found POST "/api/v1/reports"
+
+log "client help works offline"
+"$WORK/bin/warden" --config "$WORK/absent.json" ssh --help | grep -q 'warden ssh'
+if "$WORK/bin/warden" wish ssh --help >"$WORK/retired.out" 2>"$WORK/retired.err"; then
+  fail "retired wish prefix still works"
 fi
-
-# --- Test: reports persist (HTTP) -------------------------------------------
-log "projects and reports persist"
-curl -fsS -X POST "$API/api/v1/projects" \
-  -H 'Content-Type: application/json' -d '{"name":"e2e-proj"}' -o /dev/null
-curl -fsS -X POST "$API/api/v1/reports" \
-  -H 'Content-Type: application/json' \
-  -d '{"project":"e2e-proj","title":"e2e title","summary":"e2e summary body","agent_model":"e2e-agent"}' \
-  -o "$WORK/report.json"
-report_id="$(jq -r '.id' "$WORK/report.json")"
-[ "$report_id" -gt 0 ] 2>/dev/null || fail "report create returned no id"
-jq -e '.created_at != ""' "$WORK/report.json" >/dev/null \
-  || fail "report missing server timestamp"
-curl -fsS "$API/api/v1/projects" | grep -qF "e2e-proj" \
-  || fail "project list missing e2e-proj"
-reports_json="$(curl -fsS "$API/api/v1/projects/e2e-proj/reports")"
-printf '%s' "$reports_json" | grep -qF "e2e summary body" \
-  || fail "report list missing summary: $reports_json"
-
-# --- Test: CLI report create against live server ----------------------------
-log "cli report create against live server"
-cli_out="$(
-  WARDEN_CLIENT_API_BASE_URL="$API" "$WORK/bin/warden" report create \
-    e2e-proj --title "cli title" --summary "cli summary body" \
-    --agent-model "e2e-cli-agent" 2>"$WORK/cli-report.err"
-)"
-printf '%s' "$cli_out" | grep -qF "created for e2e-proj" \
-  || fail "cli output unexpected: $cli_out"
-[ ! -s "$WORK/cli-report.err" ] || fail "cli report wrote stderr: $(cat "$WORK/cli-report.err")"
+grep -q 'unknown command "wish"' "$WORK/retired.err"
 
 # --- Test: no secret in logs -------------------------------------------------
 log "no secret anywhere in captured logs"

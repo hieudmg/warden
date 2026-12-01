@@ -1,6 +1,5 @@
-// API types matching the Go model JSON exactly (internal/model/api.go,
-// internal/model/report.go). Secret values are never present in response
-// types; Has* booleans report presence only.
+// API types matching the Go model JSON exactly (internal/model/api.go).
+// Profile metadata uses Has* flags instead of exposing saved secrets.
 
 export interface WishConfiguration {
   enabled: boolean
@@ -105,11 +104,6 @@ export interface HTTPConnectionRequest {
   password?: string
 }
 
-export interface Project {
-  id: number
-  name: string
-}
-
 export interface Group {
   id: number
   name: string
@@ -155,15 +149,6 @@ export interface KeyPairRequest {
   public_key: string | null
   private_key: string | null
   private_key_passphrase: string | null
-}
-
-export interface Report {
-  id: number
-  project: string
-  title: string
-  summary: string
-  agent_model: string
-  created_at: string
 }
 
 export interface DependentRef {
@@ -216,15 +201,4 @@ export interface DBConnectionRequest {
   databases: DatabaseInfo[]
   ssh_connection_id: number
   group_id: number
-}
-
-export interface ProjectRequest {
-  name: string
-}
-
-export interface ReportRequest {
-  project: string
-  title: string
-  summary: string
-  agent_model: string
 }

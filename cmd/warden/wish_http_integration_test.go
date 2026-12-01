@@ -155,7 +155,7 @@ func TestWishHTTPLoopback(t *testing.T) {
 			t.Fatalf("%s: upstream not reached", path)
 		}
 	}
-	post := []string{"wish", "http", "POST", "fixture", "/echo"}
+	post := []string{"http", "POST", "fixture", "/echo"}
 	idle, idleWriter, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
@@ -166,7 +166,7 @@ func TestWishHTTPLoopback(t *testing.T) {
 	_ = idle.Close()
 	_ = idleWriter.Close()
 	expect(bytes.NewReader(nil), "empty pipe", "", "POST", nil, post...)
-	expect(nil, "body absent", "", "GET", nil, "wish", "http", "GET", "fixture", "/echo")
+	expect(nil, "body absent", "", "GET", nil, "http", "GET", "fixture", "/echo")
 	binary := bytes.Repeat([]byte{0, 0xff, 0xc0, '\n'}, model.HTTPMaxRequestBytes/4)
 	expect(bytes.NewReader(binary), "maximum pipe", "application/json", "POST", binary, post...)
 	file := wishTestFile(t, t.TempDir(), "body", []byte{0xff, 0xfe, 0})
@@ -175,7 +175,7 @@ func TestWishHTTPLoopback(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer redirected.Close()
-	expect(redirected, "redirected", "application/octet-stream", "POST", []byte{0xff, 0xfe, 0}, "wish", "http", "--content-type", "application/octet-stream", "POST", "fixture", "/echo")
+	expect(redirected, "redirected", "application/octet-stream", "POST", []byte{0xff, 0xfe, 0}, "http", "--content-type", "application/octet-stream", "POST", "fixture", "/echo")
 	before := writes.Load()
 	code, out, _ := journey.invoke(t, bytes.NewReader(make([]byte, model.HTTPMaxRequestBytes+1)), post...)
 	if code != 2 || len(out) != 0 || writes.Load() != before {
@@ -202,8 +202,8 @@ func TestWishHTTPLoopback(t *testing.T) {
 		}
 	}
 	for path, status := range map[string]int{"/error": 418, "/redirect": 307} {
-		code, out, stderr := journey.invoke(t, nil, "wish", "http", "POST", "fixture", path, "answer")
-		if code != 1 || string(out) != "answer" || stderr != "wish http: upstream returned HTTP "+strconv.Itoa(status)+"\n" {
+		code, out, stderr := journey.invoke(t, nil, "http", "POST", "fixture", path, "answer")
+		if code != 1 || string(out) != "answer" || stderr != "http: upstream returned HTTP "+strconv.Itoa(status)+"\n" {
 			t.Fatalf("%s: %d %q %q", path, code, out, stderr)
 		}
 		<-seen
@@ -211,20 +211,20 @@ func TestWishHTTPLoopback(t *testing.T) {
 	if writes.Load() != before+2 || len(seen) != 0 {
 		t.Fatal("mutation repeated or redirect followed")
 	}
-	code, out, stderr := journey.invoke(t, nil, "wish", "http", "GET", "fixture", "/max")
+	code, out, stderr := journey.invoke(t, nil, "http", "GET", "fixture", "/max")
 	if code != 0 || !bytes.Equal(out, bytes.Repeat([]byte{0xff}, model.HTTPMaxResponseBytes)) || stderr != "" {
 		t.Fatalf("response boundary: %d %d %q", code, len(out), stderr)
 	}
 	<-seen
-	code, out, stderr = journey.invoke(t, nil, "wish", "http", "GET", "fixture", "/big")
-	if code != 1 || len(out) != 0 || stderr != "wish http: upstream request failed\n" {
+	code, out, stderr = journey.invoke(t, nil, "http", "GET", "fixture", "/big")
+	if code != 1 || len(out) != 0 || stderr != "http: upstream request failed\n" {
 		t.Fatalf("oversize response: %d %d %q", code, len(out), stderr)
 	}
 	<-seen
 	// Revocation must cancel an upstream exchange, not merely hide the result.
 	other, _ := wishTestKey(t)
 	requestWishSettings(t, http.MethodPost, journey.url+"/keys", map[string]any{"name": "backup", "public_key": string(ssh.MarshalAuthorizedKey(other.PublicKey()))}, http.StatusCreated)
-	cmd := newWishProcess(journey.ctx, journey.bin, journey.env, "wish", "http", "GET", "fixture", "/slow")
+	cmd := newWishProcess(journey.ctx, journey.bin, journey.env, "http", "GET", "fixture", "/slow")
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}

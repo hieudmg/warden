@@ -3,17 +3,13 @@ package db
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
+	"io"
 	"net"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
-
-	"golang.org/x/crypto/ssh/knownhosts"
 
 	"warden/internal/model"
 )
@@ -36,7 +32,7 @@ func directBundle(addr, username, password string) model.DBBundle {
 	}
 }
 
-func TestRunQueryWithDialContext(t *testing.T) {
+func TestStreamHostedQueryWithDialContext(t *testing.T) {
 	srv := newFakeMySQLServer(t, []string{"id", "name"}, [][]string{{"1", "alice"}})
 	bundle := directBundle("127.0.0.1:3306", "dbuser", "dbpass")
 	var gotNetwork, gotAddr string
@@ -46,7 +42,7 @@ func TestRunQueryWithDialContext(t *testing.T) {
 	}
 
 	var out bytes.Buffer
-	if err := RunQueryWithDialContext(context.Background(), bundle, "SELECT id, name FROM users", &out, dial); err != nil {
+	if err := runHostedQueryForTest(context.Background(), bundle, "SELECT id, name FROM users", &out, QueryOptions{}, &HostedRoute{DialContext: dial}); err != nil {
 		t.Fatalf("RunQueryWithDialContext: %v", err)
 	}
 	want := "" +
@@ -63,11 +59,11 @@ func TestRunQueryWithDialContext(t *testing.T) {
 	}
 }
 
-func TestRunQueryNonInteractiveOutput(t *testing.T) {
+func TestStreamHostedQueryNonInteractiveOutput(t *testing.T) {
 	srv := newFakeMySQLServer(t, []string{"id", "name"}, [][]string{{"1", "alice"}, {"2", "bob"}})
 
 	var out bytes.Buffer
-	err := RunQueryWithOptions(context.Background(), directBundle(srv.addr, "dbuser", "dbpass"), "SELECT id, name FROM users", &out, QueryOptions{NonInteractive: true})
+	err := runHostedQueryForTest(context.Background(), directBundle(srv.addr, "dbuser", "dbpass"), "SELECT id, name FROM users", &out, QueryOptions{NonInteractive: true}, nil)
 	if err != nil {
 		t.Fatalf("RunQueryWithOptions: %v", err)
 	}
@@ -77,11 +73,11 @@ func TestRunQueryNonInteractiveOutput(t *testing.T) {
 	}
 }
 
-func TestRunQueryDirectOutput(t *testing.T) {
+func TestStreamHostedQueryDirectOutput(t *testing.T) {
 	srv := newFakeMySQLServer(t, []string{"id", "name"}, [][]string{{"1", "alice"}, {"2", "bob"}})
 
 	var out bytes.Buffer
-	err := RunQuery(context.Background(), directBundle(srv.addr, "dbuser", "dbpass"), "SELECT id, name FROM users", &out)
+	err := runHostedQueryForTest(context.Background(), directBundle(srv.addr, "dbuser", "dbpass"), "SELECT id, name FROM users", &out, QueryOptions{}, nil)
 	if err != nil {
 		t.Fatalf("RunQuery: %v", err)
 	}
@@ -101,11 +97,11 @@ func TestRunQueryDirectOutput(t *testing.T) {
 	}
 }
 
-func TestRunQueryOKNoResultSet(t *testing.T) {
+func TestStreamHostedQueryOKNoResultSet(t *testing.T) {
 	srv := newFakeMySQLServer(t, nil, nil)
 
 	var out bytes.Buffer
-	err := RunQuery(context.Background(), directBundle(srv.addr, "dbuser", "dbpass"), "INSERT INTO t VALUES (1)", &out)
+	err := runHostedQueryForTest(context.Background(), directBundle(srv.addr, "dbuser", "dbpass"), "INSERT INTO t VALUES (1)", &out, QueryOptions{}, nil)
 	if err != nil {
 		t.Fatalf("RunQuery: %v", err)
 	}
@@ -114,35 +110,35 @@ func TestRunQueryOKNoResultSet(t *testing.T) {
 	}
 }
 
-func TestRunQueryDBError(t *testing.T) {
+func TestStreamHostedQueryDBError(t *testing.T) {
 	srv := newFakeMySQLServer(t, nil, nil)
 	// The server error deliberately embeds the password: sanitize must
-	// scrub it from every error surfaced to the caller, so this test
+	// keep it out of every error surfaced to the caller, so this test
 	// genuinely detects a scrub regression.
 	srv.errMsg = "Access denied: bad secret p4ssword"
 
 	var out bytes.Buffer
-	err := RunQuery(context.Background(), directBundle(srv.addr, "dbuser", "p4ssword"), "SELECT * FROM x", &out)
+	err := runHostedQueryForTest(context.Background(), directBundle(srv.addr, "dbuser", "p4ssword"), "SELECT * FROM x", &out, QueryOptions{}, nil)
 	if err == nil {
 		t.Fatal("RunQuery: want error, got nil")
 	}
-	if !strings.Contains(err.Error(), "Access denied") {
-		t.Fatalf("error = %q, want server error message", err.Error())
+	if err.Error() != "database operation failed" {
+		t.Fatalf("error = %q, want generic failure", err.Error())
 	}
 	if strings.Contains(err.Error(), "p4ssword") {
 		t.Fatalf("error leaks password: %q", err.Error())
 	}
 }
 
-func TestRunQueryEmptySQL(t *testing.T) {
+func TestStreamHostedQueryEmptySQL(t *testing.T) {
 	var out bytes.Buffer
-	err := RunQuery(context.Background(), directBundle("127.0.0.1:3306", "u", "p"), "   ", &out)
+	err := runHostedQueryForTest(context.Background(), directBundle("127.0.0.1:3306", "u", "p"), "   ", &out, QueryOptions{}, nil)
 	if err == nil {
 		t.Fatal("RunQuery: want error for empty SQL, got nil")
 	}
 }
 
-func TestRunQuerySQLAtCapacityAccepted(t *testing.T) {
+func TestStreamHostedQuerySQLAtCapacityAccepted(t *testing.T) {
 	// A query of exactly MaxSQLBytes must reach the server: the MySQL wire
 	// packet adds a 1-byte COM_QUERY header, so the driver's
 	// MaxAllowedPacket must exceed the input bound by one byte.
@@ -153,30 +149,12 @@ func TestRunQuerySQLAtCapacityAccepted(t *testing.T) {
 	}
 
 	var out bytes.Buffer
-	err := RunQuery(context.Background(), directBundle(srv.addr, "dbuser", "dbpass"), sqlText, &out)
+	err := runHostedQueryForTest(context.Background(), directBundle(srv.addr, "dbuser", "dbpass"), sqlText, &out, QueryOptions{}, nil)
 	if err != nil {
 		t.Fatalf("RunQuery at MaxSQLBytes: %v", err)
 	}
 	if got := srv.queries(); len(got) != 1 || got[0] != sqlText {
 		t.Fatalf("server queries length = %d, want the full %d-byte SQL", len(got), MaxSQLBytes)
-	}
-}
-
-// errSentinel is wrapped into error chains for sanitize tests.
-var errSentinel = errors.New("sentinel failure")
-
-// TestSanitizePreservesErrorChain verifies sanitize keeps errors.Is working
-// even when the password appears in the error text and is scrubbed.
-func TestSanitizePreservesErrorChain(t *testing.T) {
-	inner := fmt.Errorf("connect: p4ssword denied: %w", errSentinel)
-	bundle := directBundle("127.0.0.1:3306", "dbuser", "p4ssword")
-
-	got := sanitize(inner, bundle)
-	if strings.Contains(got.Error(), "p4ssword") {
-		t.Fatalf("sanitize leaked password: %q", got.Error())
-	}
-	if !errors.Is(got, errSentinel) {
-		t.Fatalf("sanitize lost error chain: errors.Is(got, errSentinel) = false, got %q", got)
 	}
 }
 
@@ -198,12 +176,12 @@ func TestSanitizeCellPreservesPrintable(t *testing.T) {
 	}
 }
 
-func TestRunQuerySQLTooLarge(t *testing.T) {
+func TestStreamHostedQuerySQLTooLarge(t *testing.T) {
 	srv := newFakeMySQLServer(t, nil, nil)
 	big := strings.Repeat("x", MaxSQLBytes+1)
 
 	var out bytes.Buffer
-	err := RunQuery(context.Background(), directBundle(srv.addr, "u", "p"), big, &out)
+	err := runHostedQueryForTest(context.Background(), directBundle(srv.addr, "u", "p"), big, &out, QueryOptions{}, nil)
 	if err == nil {
 		t.Fatal("RunQuery: want error for oversized SQL, got nil")
 	}
@@ -212,7 +190,7 @@ func TestRunQuerySQLTooLarge(t *testing.T) {
 	}
 }
 
-func TestRunQueryConnectionRefusedNoPasswordLeak(t *testing.T) {
+func TestStreamHostedQueryConnectionRefusedNoPasswordLeak(t *testing.T) {
 	// Reserve and release a port so the address is guaranteed closed.
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -223,7 +201,7 @@ func TestRunQueryConnectionRefusedNoPasswordLeak(t *testing.T) {
 
 	password := "s3cr;t!p4ssw0rd"
 	var out bytes.Buffer
-	err = RunQuery(context.Background(), directBundle(closedAddr, "dbuser", password), "SELECT 1", &out)
+	err = runHostedQueryForTest(context.Background(), directBundle(closedAddr, "dbuser", password), "SELECT 1", &out, QueryOptions{}, nil)
 	if err == nil {
 		t.Fatal("RunQuery: want dial error, got nil")
 	}
@@ -232,7 +210,7 @@ func TestRunQueryConnectionRefusedNoPasswordLeak(t *testing.T) {
 	}
 }
 
-func TestRunQueryContextCanceled(t *testing.T) {
+func TestStreamHostedQueryContextCanceled(t *testing.T) {
 	srv := newFakeMySQLServer(t, []string{"id"}, [][]string{{"1"}})
 	srv.setBlock(true)
 	defer srv.setBlock(false)
@@ -241,7 +219,7 @@ func TestRunQueryContextCanceled(t *testing.T) {
 	errCh := make(chan error, 1)
 	go func() {
 		var out bytes.Buffer
-		errCh <- RunQuery(ctx, directBundle(srv.addr, "dbuser", "dbpass"), "SELECT SLEEP(10)", &out)
+		errCh <- runHostedQueryForTest(ctx, directBundle(srv.addr, "dbuser", "dbpass"), "SELECT SLEEP(10)", &out, QueryOptions{}, nil)
 	}()
 
 	// Give the query time to reach the (blocking) server, then cancel.
@@ -256,72 +234,24 @@ func TestRunQueryContextCanceled(t *testing.T) {
 
 	select {
 	case err := <-errCh:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("RunQuery error = %v, want context.Canceled", err)
+		if err == nil || err.Error() != "database operation failed" {
+			t.Fatalf("RunQuery error = %v, want generic failure", err)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("RunQuery did not return after context cancel")
 	}
 }
 
-// TestRunQueryTunneled executes a query through an SSH tunnel: the MySQL
-// wire traffic passes through the SSH server's direct-tcpip forwarding.
-func TestRunQueryTunneled(t *testing.T) {
-	mysqlSrv := newFakeMySQLServer(t, []string{"n"}, [][]string{{"42"}})
-	sshSrv := newTunnelSSHServer(t, "s3cret")
-	writeKnownHosts(t, sshSrv)
-
-	target := targetNode("dbhost", sshSrv.addr)
-	target.Username = "user"
-	target.Password = []byte("s3cret")
-
-	host, port := dbHostPort(mysqlSrv.addr)
-	bundle := model.DBBundle{
-		Host:     host,
-		Port:     port,
-		Username: "dbuser",
-		Password: []byte("dbpass"),
-		Database: "testdb",
-		SSH:      &model.SSHBundle{Target: target},
+func runHostedQueryForTest(ctx context.Context, bundle model.DBBundle, query string, out io.Writer, options QueryOptions, route *HostedRoute) error {
+	var records [][]string
+	if err := StreamHostedQuery(ctx, bundle, query, route, func(values []string) error {
+		records = append(records, values)
+		return nil
+	}); err != nil {
+		return err
 	}
-
-	var out bytes.Buffer
-	err := RunQuery(context.Background(), bundle, "SELECT 42", &out)
-	if err != nil {
-		t.Fatalf("RunQuery tunneled: %v", err)
+	if len(records) == 0 {
+		return fmt.Errorf("no result frame")
 	}
-	want := "" +
-		"+----+\n" +
-		"| n  |\n" +
-		"+----+\n" +
-		"| 42 |\n" +
-		"+----+\n"
-	if out.String() != want {
-		t.Fatalf("output = %q, want %q", out.String(), want)
-	}
-	if got := mysqlSrv.queries(); len(got) != 1 || got[0] != "SELECT 42" {
-		t.Fatalf("mysql queries = %q, want the sent SQL", got)
-	}
-	// The tunnel must be torn down after the query.
-	sshSrv.waitClosed(t)
-}
-
-// writeKnownHosts writes known_hosts entries for the given SSH servers
-// and points HOME at the directory so the tunnel's strict host-key check
-// can verify them.
-func writeKnownHosts(t *testing.T, srvs ...*tunnelSSHServer) {
-	t.Helper()
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	dir := filepath.Join(home, ".ssh")
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
-	var lines []string
-	for _, srv := range srvs {
-		lines = append(lines, knownhosts.Line([]string{srv.addr}, srv.hostKey))
-	}
-	if err := os.WriteFile(filepath.Join(dir, "known_hosts"), []byte(strings.Join(lines, "\n")+"\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	return WriteResult(out, records[0], records[1:], options)
 }

@@ -26,7 +26,6 @@ import { DBTab } from "@/features/db/db-tab"
 import { HTTPTab } from "@/features/http/http-tab"
 import { GroupsTab } from "@/features/groups/groups-tab"
 import { KeyPairsTab } from "@/features/key-pairs/key-pairs-tab"
-import { ProjectsReportsTab } from "@/features/projects/projects-reports-tab"
 import { WishSettings } from "@/features/settings/wish-settings"
 
 export interface NotificationItem {
@@ -37,7 +36,7 @@ export interface NotificationItem {
 
 export type Notify = (message: string, kind: "success" | "error") => void
 
-type Route = "ssh" | "db" | "http" | "groups" | "key-pairs" | "projects" | "settings"
+type Route = "ssh" | "db" | "http" | "groups" | "key-pairs" | "settings"
 
 const routePaths: Record<Route, string> = {
   ssh: "/ssh",
@@ -45,7 +44,6 @@ const routePaths: Record<Route, string> = {
   http: "/http",
   groups: "/groups",
   "key-pairs": "/key-pairs",
-  projects: "/projects",
   settings: "/settings",
 }
 
@@ -266,7 +264,6 @@ export function App() {
   const db = useListResource(api.listDB)
   const http = useListResource(api.listHTTP)
   const groups = useListResource(api.listGroups)
-  const projects = useListResource(api.listProjects)
   const keyPairs = useListResource(api.listKeyPairs)
 
   const [notifications, setNotifications] = useState<NotificationItem[]>([])
@@ -307,10 +304,9 @@ export function App() {
       db.reload(),
       http.reload(),
       groups.reload(),
-      projects.reload(),
       keyPairs.reload(),
     ])
-  }, [ssh.reload, db.reload, http.reload, groups.reload, projects.reload, keyPairs.reload])
+  }, [ssh.reload, db.reload, http.reload, groups.reload, keyPairs.reload])
 
   // HTTP writes affect group counts; group edits affect cached connection labels.
   const reloadHTTPAndGroups = async () => {
@@ -341,7 +337,6 @@ export function App() {
           <TabsTrigger value="http">HTTP</TabsTrigger>
           <TabsTrigger value="groups">Groups</TabsTrigger>
           <TabsTrigger value="key-pairs">Key Pairs</TabsTrigger>
-          <TabsTrigger value="projects">Projects &amp; Reports</TabsTrigger>
           <TabsTrigger value="settings">Settings</TabsTrigger>
         </TabsList>
         <TabsContent value="ssh">
@@ -358,9 +353,6 @@ export function App() {
         </TabsContent>
         <TabsContent value="key-pairs">
           <KeyPairsTab resource={keyPairs} notify={notify} />
-        </TabsContent>
-        <TabsContent value="projects">
-          <ProjectsReportsTab resource={projects} notify={notify} />
         </TabsContent>
         <TabsContent value="settings">
           {route === "settings" && <WishSettings />}

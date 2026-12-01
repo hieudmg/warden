@@ -39,7 +39,7 @@ func WatchHosted(ctx context.Context, name, spec string, ranges PortRanges, stdo
 		}
 		return reconcilePorts(ctx, scan, ranges, func(port int) (io.Closer, error) {
 			return newHostedForward(ctx, port, relay, slots)
-		}, out, log, 0, update, nil)
+		}, out, log, update)
 	})
 }
 

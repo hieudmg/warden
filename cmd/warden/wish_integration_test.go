@@ -156,7 +156,7 @@ func TestWishSSHLoopback(t *testing.T) {
 			"HOME=" + home, "USERPROFILE=" + home, "WARDEN_WISH_ADDR=" + addr,
 			"PATH=" + path, "SSH_ASKPASS_REQUIRE=never",
 		}
-		cmd := newWishProcess(short, clientBin, append(env, settings...), "wish", "ssh", name, command)
+		cmd := newWishProcess(short, clientBin, append(env, settings...), "ssh", name, command)
 		var stdout, stderr bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &stdout, &stderr
 		status := 0

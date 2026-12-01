@@ -18,7 +18,6 @@ import (
 	"warden/internal/server"
 	"warden/internal/server/audit"
 	"warden/internal/server/profiles"
-	"warden/internal/server/reports"
 	"warden/internal/server/wish"
 	"warden/internal/store"
 	"warden/internal/upgrade"
@@ -97,7 +96,6 @@ func runServe(args []string, stdout, stderr io.Writer, lookupEnv func(string) (s
 	rec := audit.New(s)
 	mux := http.NewServeMux()
 	profiles.New(s, rec).Register(mux)
-	reports.New(s, rec).Register(mux)
 	wishManager.Register(mux, rec)
 
 	// The management UI is embedded by default; WARDEN_SERVER_STATIC_FS

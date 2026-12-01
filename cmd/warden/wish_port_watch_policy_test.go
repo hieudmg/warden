@@ -30,11 +30,11 @@ func TestWishPortWatchRejectsInvalidRangesBeforeConnecting(t *testing.T) {
 		{"profile", "1, 2"}, {"profile", "3000", "127.0.0.1"},
 	} {
 		var out, stderr bytes.Buffer
-		code := run(append([]string{"wish", "port-watch"}, args...), &out, &stderr, func(string) (string, bool) {
+		code := run(append([]string{"port-watch"}, args...), &out, &stderr, func(string) (string, bool) {
 			t.Error("invalid port watch must not load SSH configuration")
 			return "", false
 		})
-		if code != 2 || out.Len() != 0 || !strings.Contains(stderr.String(), "wish port-watch") {
+		if code != 2 || out.Len() != 0 || !strings.Contains(stderr.String(), "port-watch") {
 			t.Errorf("%q: status=%d stdout=%q stderr=%q", args, code, &out, &stderr)
 		}
 	}
@@ -75,7 +75,7 @@ func TestWishPortWatchPlainBindConflictDisappearanceAndDisable(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer output.Close()
-	cmd := newWishProcess(ctx, j.bin, j.env, "wish", "port-watch", "watched", strconv.Itoa(port))
+	cmd := newWishProcess(ctx, j.bin, j.env, "port-watch", "watched", strconv.Itoa(port))
 	cmd.Stdout, cmd.Stderr = output, output
 	if err := cmd.Start(); err != nil {
 		cancel()
@@ -186,7 +186,7 @@ func TestWishPortWatchOwnershipAndObservedLoopbackRefusal(t *testing.T) {
 		writeWishCPTargetPins(t, home, target)
 	})
 	for profile, diagnostic := range map[string]string{"archive": "connection not found", "archived": "connection not found", "unpinned": "host trust"} {
-		code, _, stderr := j.invoke(t, nil, "wish", "port-watch", profile, "3000-3003")
+		code, _, stderr := j.invoke(t, nil, "port-watch", profile, "3000-3003")
 		if code != 1 || !strings.Contains(stderr, diagnostic) {
 			t.Errorf("%s: exit=%d, stderr=%q", profile, code, stderr)
 		}

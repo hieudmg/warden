@@ -159,7 +159,7 @@ func TestExecuteRejectsProfileRenamedBetweenLookupAndResolution(t *testing.T) {
 	}
 	var stdout, stderr bytes.Buffer
 	if code := m.execute(ctx, "original", "fixture", &stdout, &stderr); code != 1 ||
-		stdout.Len() != 0 || stderr.String() != "wish ssh: connection not found\n" {
+		stdout.Len() != 0 || stderr.String() != "ssh: connection not found\n" {
 		t.Fatalf("renamed profile produced status %d, stdout=%q stderr=%q", code, &stdout, &stderr)
 	}
 	select {

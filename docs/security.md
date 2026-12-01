@@ -15,8 +15,7 @@ firewall rules on the upstream HTTP port).
 **Bypassing the reverse proxy gives an attacker administrator access:** they can
 enroll their own Wish key, enable the listener, and use active SSH, database
 and HTTP profiles with server-held credentials. Direct API callers can also manage
-profiles, retrieve credentials through legacy transport endpoints, and invoke
-credentialed HTTP requests. Tailnet reachability alone is not web administrator
+profiles and export plaintext backups. Tailnet reachability alone is not web administrator
 authentication. Never allow public access to the upstream HTTP port, even
 when it binds a public or wildcard address.
 
@@ -31,10 +30,9 @@ when it binds a public or wildcard address.
   commands to their named targets. It does not start a shell on the Hub.
 - HTTP management reads (list, individual GET and write responses) return only
   metadata/presence flags. Even Basic username is encrypted and never returned.
-  There is no HTTP saved-secret download or transport endpoint.
-- SSH/database metadata reads are redacted. Existing transport endpoints and
-  individual key-pair vault reads intentionally disclose credentials/key material.
-- Decrypted transport responses use `Cache-Control: no-store`.
+  There is no per-profile HTTP saved-secret download or execution endpoint.
+- SSH/database metadata reads are redacted. Individual key-pair vault reads
+  intentionally disclose key material and use `Cache-Control: no-store`.
 - Audit records contain operation/resource/source/result/timestamp, never
   credentials, SQL text, or command payloads.
 
@@ -54,14 +52,14 @@ does not use ambient proxy settings, a cookie jar or reusable connections.
 **Plain HTTP is explicitly allowed and is not confidential or integrity-protected.**
 Credentials, paths, bodies and responses can be intercepted or modified. Prefer
 HTTPS. Any configured host is allowed, including server loopback, private and
-internal destinations. Network-trusted management callers may create/change
-origins and use stored credentials: this is not an SSRF isolation boundary or an
+internal destinations. Web administrators can create/change origins and enroll keys allowed to use
+the stored credentials: this is not an SSRF isolation boundary or an
 application-authenticated credential vault. Restrict server egress externally
 where appropriate.
 
 Request bodies are bounded to 1 MiB, responses to 2 MiB and operations to 15
-seconds. Cancellation propagates upstream. Proxy responses use `Cache-Control:
-no-store`; transport failures are generic and do not disclose raw URLs, TLS
+seconds. Cancellation propagates upstream. Transport failures are generic
+and do not disclose raw URLs, TLS
 errors or credentials. Audits omit request paths, bodies and credential fields.
 Upstream bodies are returned unchanged, even on non-2xx, and are not secret
 sanitizers: a destination may echo credentials or return untrusted terminal data.
@@ -73,7 +71,7 @@ Import re-encrypts using the destination master key and requires an empty manage
 dataset. Encryption at rest does not protect against a caller who can reach the
 network-trusted management API or a host compromise exposing the master key.
 
-## Wish SSH listener (experimental)
+## Wish SSH listener
 
 Wish is disabled by default and configured only in **Settings → Wish**. It
 inherits the configured HTTP bind host, including wildcard and public
@@ -85,13 +83,13 @@ No OS authorized-keys files, login credentials, passwords, certificates, or
 per-profile ACLs are used for Wish caller authentication.
 
 **Every enrolled key can use every active profile:** run commands or open
-shells on SSH targets; read and write files with `wish cp`; reach eligible
-target loopback services with `wish port-watch`; run SQL (including writes
+shells on SSH targets; read and write files with `cp`; reach eligible
+target loopback services with `port-watch`; run SQL (including writes
 and DDL); and send HTTP
 requests (including writes). Target permissions are those of the saved
 credentials; Wish does not add per-profile or read-only restrictions. The
 hosted picker also shows active SSH profile names, groups, hosts and ports
-to enrolled callers, not notes or credentials. `wish config search` shows
+to enrolled callers, not notes or credentials. `config search` shows
 active SSH, DB and HTTP profile names, masked hosts/origins, database names,
 optional notes and DB tunnel labels. Host masking is display-only: search
 matches full hosts/origins. Keep secrets out of notes and other display
@@ -102,11 +100,11 @@ Wish connections; disabling closes all of them. Disconnects cancel hosted
 operations and release connections but cannot guarantee a detached target
 process stopped or that a database or HTTP write did not take effect. There is
 no Hub shell or Hub PTY, agent forwarding, arbitrary TCP forwarding, or
-subsystem access. Only the target provides a PTY for `wish xssh`. Stored
+subsystem access. Only the target provides a PTY for `xssh`. Stored
 jump routes are still used; neither the caller's nor the Hub's agent is
 forwarded or used to authenticate to the target.
 
-`wish cp` relays the native rsync protocol per transfer to one named active
+`cp` relays the native rsync protocol per transfer to one named active
 target. It does not expose an SSH subsystem, an rsync daemon, arbitrary
 target arguments, port forwarding, or a Hub filesystem operand. The Hub
 does not run rsync or store the payload; the caller and the target run
@@ -115,7 +113,7 @@ binaries security-patched. The target account's filesystem permissions are
 the boundary; this is not a path sandbox on the target. A failed or revoked
 transfer can leave files that rsync had already copied or replaced.
 
-`wish port-watch` resolves one named active SSH profile per watch. Only
+`port-watch` resolves one named active SSH profile per watch. Only
 Hub-observed IPv4 loopback or IPv4 wildcard TCP listeners in the caller's
 explicit ranges are eligible. Each relay uses native OpenSSH without a PTY,
 and requires a live watch ID, the same verified enrolled key, and a fresh
@@ -144,8 +142,8 @@ enforces strict verification against this one file and the label from
 the configured Wish address (`WARDEN_WISH_ADDR` or `wish_addr` in
 `client.json`). It does not take host trust from SSH config, global files,
 DNS, host-key commands, GSSAPI key exchange, or an existing multiplexed
-connection. Outbound SSH host trust is separate. Wish SSH commands, `wish cp`,
-`wish port-watch`, and the configured SSH tunnels used by `wish db` read the
+connection. Outbound SSH host trust is separate. Wish SSH commands, `cp`,
+`port-watch`, and the configured SSH tunnels used by `db` read the
 administrator's service-account
 `~/.ssh/known_hosts`. Wish never creates, edits or replaces that file. On Linux,
 they also check the service account's
@@ -156,12 +154,12 @@ file cannot override a manual mismatch or revocation. Host certificates
 still require a valid manual host CA; an approved pin, if present, must
 match the certified key. A revocation is not an approval.
 
-On Linux, `wish xssh` can offer an authenticated caller approval of an
+On Linux, `xssh` can offer an authenticated caller approval of an
 **unknown** target or jump key. Verify the fingerprint out of band before
 accepting: approving an attacker's key can expose stored credentials to
 that host. Manual verified pins avoid first-use risk. The Hub writes the
 accepted exact endpoint and key **before** SSH authentication to that hop.
-`wish ssh` and `wish db` never prompt or write pins.
+`ssh` and `db` never prompt or write pins.
 
 The Warden directory is service-account-owned (0700); the approval file
 and stable `approved_hosts.lock` sidecar are also service-account-owned
@@ -188,27 +186,12 @@ auth, TLS and no-redirect policy. The data commands admit up to eight
 concurrent operations and bound frame reads and result delivery. DB setup
 has a timeout, but authenticated queries have no fixed execution deadline.
 The Hub caps result sets per statement, including status-only results, and
-does not collect rows. Legacy
-tools and transport endpoints are unchanged; Wish does not send a target
-credential bundle. Query results and upstream response bodies can themselves
+does not collect rows. The Hub does not send target credential bundles to
+the CLI. Query results and upstream response bodies can themselves
 contain sensitive data; treat the caller's output accordingly.
-
-## SSH host keys (legacy commands)
-
-The client verifies host keys against:
-
-- Linux: `~/.ssh/known_hosts`
-- Windows: `%USERPROFILE%\.ssh\known_hosts`
-
-Known keys are accepted. Changed keys fail as a possible man-in-the-middle
-attack. Interactive `xssh` shows an OpenSSH-style fingerprint prompt for unknown
-keys and persists only explicit confirmation. Non-interactive SSH-backed
-commands fail closed and never prompt for unknown keys.
-
-Malformed `known_hosts` lines are skipped OpenSSH-style, with a warning.
 
 ## Logging and secrets
 
 Do not put credentials in server environment files, service units, command
-arguments, reports, or logs. Server logs contain only lifecycle and audit-write
+arguments, or logs. Server logs contain only lifecycle and audit-write
 warnings.

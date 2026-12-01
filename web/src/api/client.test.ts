@@ -124,12 +124,6 @@ describe("api client", () => {
     expect(fetchMock.mock.calls[0][1]?.signal).toBe(controller.signal)
   })
 
-  test("encodes the project name in the reports path", async () => {
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse([])))
-    await api.listReports("a/b c")
-    expect(vi.mocked(fetch).mock.calls[0][0]).toBe("/api/v1/projects/a%2Fb%20c/reports")
-  })
-
   test("ApiError exposes stable properties", () => {
     const error = new ApiError("conflict", "name exists", 409)
     expect(error).toBeInstanceOf(Error)

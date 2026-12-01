@@ -72,7 +72,7 @@ func TestWishDBLoopback(t *testing.T) {
 	}
 	run := func(mode, profile, query string, status int, stdout, stderr string) {
 		t.Helper()
-		code, out, err := journey.invoke(t, nil, mode, "wish", "db", profile, query)
+		code, out, err := journey.invoke(t, nil, mode, "db", profile, query)
 		if code != status || string(out) != stdout || err != stderr {
 			t.Fatalf("%s: got status=%d stdout=%q stderr=%q", profile, code, out, err)
 		}
@@ -87,13 +87,13 @@ func TestWishDBLoopback(t *testing.T) {
 	checkQuery("audit:UPDATE items SET n=2")
 	run("-n", "direct/audit", "SELECT n FROM items", 0, "name\n2\n", "")
 	checkQuery("audit:SELECT n FROM items")
-	run("-n", "direct", "UPDATE drop", 1, "", "wish db: database operation failed\n")
+	run("-n", "direct", "UPDATE drop", 1, "", "db: database operation failed\n")
 	checkQuery("app:UPDATE drop")
-	run("-n", "direct", "UPDATE broken", 1, "", "wish db: database operation failed\n")
+	run("-n", "direct", "UPDATE broken", 1, "", "db: database operation failed\n")
 	checkQuery("app:UPDATE broken")
-	run("-n", "archived", "SELECT 1", 1, "", "wish db: connection not found\n")
-	run("-n", "direct/missing", "SELECT 1", 1, "", "wish db: database selection is invalid\n")
-	run("-n", "tunneled", "SELECT 1", 1, "", "wish db: could not connect to tunnel (check routing, credentials and host trust)\n")
+	run("-n", "archived", "SELECT 1", 1, "", "db: connection not found\n")
+	run("-n", "direct/missing", "SELECT 1", 1, "", "db: database selection is invalid\n")
+	run("-n", "tunneled", "SELECT 1", 1, "", "db: could not connect to tunnel (check routing, credentials and host trust)\n")
 	if len(queries) != 0 || len(forwarded) != 0 {
 		t.Fatal("rejected requests reached the database")
 	}
@@ -131,7 +131,7 @@ func TestWishDBLoopback(t *testing.T) {
 	if err := os.WriteFile(manual, wishKnownHost(tunnel, wrong), 0600); err != nil {
 		t.Fatal(err)
 	}
-	run("-i", "tunneled", "SELECT 1", 1, "", "wish db: could not connect to tunnel (check routing, credentials and host trust)\n")
+	run("-i", "tunneled", "SELECT 1", 1, "", "db: could not connect to tunnel (check routing, credentials and host trust)\n")
 	if len(queries) != 0 || len(forwarded) != 2 {
 		t.Fatal("changed tunnel was used")
 	}
@@ -172,7 +172,7 @@ func TestWishDBLoopback(t *testing.T) {
 
 	start := func(profile string) (func() error, func() error) {
 		t.Helper()
-		cmd := newWishProcess(journey.ctx, journey.bin, journey.env, "wish", "db", profile, "UPDATE wait")
+		cmd := newWishProcess(journey.ctx, journey.bin, journey.env, "db", profile, "UPDATE wait")
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)
 		}

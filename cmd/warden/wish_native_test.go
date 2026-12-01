@@ -165,7 +165,7 @@ func TestWishSSHNativeExec(t *testing.T) {
 				env["WARDEN_WISH_CLIENT_KEY"] = *tc.key
 			}
 			var stdout, stderr bytes.Buffer
-			code := run([]string{"wish", "ssh", profile, command}, &stdout, &stderr, func(name string) (string, bool) {
+			code := run([]string{"ssh", profile, command}, &stdout, &stderr, func(name string) (string, bool) {
 				value, ok := env[name]
 				return value, ok
 			})
@@ -241,7 +241,7 @@ func TestWishSSHNativeRequiresHostKeyExchange(t *testing.T) {
 		"WARDEN_WISH_CLIENT_KNOWN_HOSTS": pins,
 	}
 	var stdout, stderr bytes.Buffer
-	code := run([]string{"wish", "ssh", "example", "fixture"}, &stdout, &stderr, func(name string) (string, bool) {
+	code := run([]string{"ssh", "example", "fixture"}, &stdout, &stderr, func(name string) (string, bool) {
 		value, ok := env[name]
 		return value, ok
 	})
@@ -291,7 +291,7 @@ func TestWishSSHNativeIPv6(t *testing.T) {
 		"WARDEN_WISH_CLIENT_KNOWN_HOSTS": pins,
 	}
 	var out, stderr bytes.Buffer
-	code := run([]string{"wish", "ssh", "example", "fixture"}, &out, &stderr, func(name string) (string, bool) {
+	code := run([]string{"ssh", "example", "fixture"}, &out, &stderr, func(name string) (string, bool) {
 		value, ok := env[name]
 		return value, ok
 	})

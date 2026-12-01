@@ -24,15 +24,14 @@ var (
 	errPayloadTooLarge = errors.New("request body exceeds the size limit")
 )
 
-// Handler serves the profile CRUD, dependent-warning, and transport routes.
+// Handler serves the profile CRUD, dependent-warning, and data-transfer routes.
 type Handler struct {
-	store    *store.Store
-	resolver *Resolver
-	audit    *audit.Recorder
+	store *store.Store
+	audit *audit.Recorder
 }
 
 func New(s *store.Store, a *audit.Recorder) *Handler {
-	return &Handler{store: s, resolver: NewResolver(s), audit: a}
+	return &Handler{store: s, audit: a}
 }
 
 // record writes an audit event for an HTTP request and surfaces recorder
@@ -86,8 +85,6 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/data/export", h.exportData)
 	mux.HandleFunc("POST /api/v1/data/import", h.importData)
 
-	mux.HandleFunc("GET /api/v1/transport/ssh/{id}", h.transportSSH)
-	mux.HandleFunc("GET /api/v1/transport/db/{id}", h.transportDB)
 }
 
 type archiveRequest struct {
@@ -414,39 +411,6 @@ func (h *Handler) dbDependents(w http.ResponseWriter, r *http.Request) {
 	server.WriteJSON(w, http.StatusOK, model.DependentsResponse{SSH: []model.DependentRef{}, DB: []model.DependentRef{}})
 }
 
-func (h *Handler) transportSSH(w http.ResponseWriter, r *http.Request) {
-	id, ok := pathID(w, r)
-	if !ok {
-		return
-	}
-	bundle, err := h.resolver.ResolveSSHBundle(r.Context(), id)
-	if err != nil {
-		h.record(r, "transport.ssh.get", "ssh_connection", strconv.FormatInt(id, 10), "failure", err, nil)
-		writeTransportError(w, err)
-		return
-	}
-	h.record(r, "transport.ssh.get", "ssh_connection", strconv.FormatInt(id, 10), "success", nil, nil)
-	w.Header().Set("Cache-Control", "no-store")
-	server.WriteJSON(w, http.StatusOK, bundle)
-}
-
-func (h *Handler) transportDB(w http.ResponseWriter, r *http.Request) {
-	id, ok := pathID(w, r)
-	if !ok {
-		return
-	}
-	databaseName := r.URL.Query().Get("database")
-	bundle, err := h.resolver.ResolveDBBundle(r.Context(), id, databaseName)
-	if err != nil {
-		h.record(r, "transport.db.get", "db_connection", strconv.FormatInt(id, 10), "failure", err, nil)
-		writeTransportError(w, err)
-		return
-	}
-	h.record(r, "transport.db.get", "db_connection", strconv.FormatInt(id, 10), "success", nil, nil)
-	w.Header().Set("Cache-Control", "no-store")
-	server.WriteJSON(w, http.StatusOK, bundle)
-}
-
 func pathID(w http.ResponseWriter, r *http.Request) (int64, bool) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || id < 1 {
@@ -528,20 +492,6 @@ func writeStoreError(w http.ResponseWriter, err error) {
 		server.WriteError(w, http.StatusBadRequest, server.ErrValidation, err.Error())
 	default:
 		server.WriteError(w, http.StatusInternalServerError, server.ErrInternal, "internal server error")
-	}
-}
-
-func writeTransportError(w http.ResponseWriter, err error) {
-	var graphErr *GraphError
-	switch {
-	case errors.Is(err, store.ErrNotFound):
-		server.WriteError(w, http.StatusNotFound, server.ErrNotFound, "connection not found")
-	case errors.As(err, &graphErr):
-		server.WriteError(w, http.StatusUnprocessableEntity, server.ErrGraphInvalid, graphErr.Error())
-	case errors.Is(err, store.ErrValidation):
-		server.WriteError(w, http.StatusUnprocessableEntity, server.ErrValidation, err.Error())
-	default:
-		server.WriteError(w, http.StatusInternalServerError, server.ErrDecryption, "failed to resolve connection secrets")
 	}
 }
 

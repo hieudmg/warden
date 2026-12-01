@@ -39,12 +39,12 @@ func TestWatchSnapshotRetainsClosedPorts(t *testing.T) {
 			return map[int]string{port: "python"}, nil
 		}
 	}
-	err := watchPortsWithView(ctx, scan, ranges, echoPortDialer{}, io.Discard, io.Discard, time.Millisecond, func(rows []portRow) {
+	err := reconcilePorts(ctx, scan, ranges, openTestForward(ctx), io.Discard, io.Discard, func(rows []portRow) {
 		snapshots = append(snapshots, rows)
 		if len(snapshots) == 3 {
 			cancel()
 		}
-	}, nil)
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,14 +78,14 @@ func TestWatchSnapshotShowsBindFailureThenRecovers(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	var snapshots [][]portRow
-	err = watchPortsWithView(ctx, func(context.Context) (map[int]string, error) { return map[int]string{port: "node"}, nil }, ranges, echoPortDialer{}, io.Discard, io.Discard, time.Millisecond, func(rows []portRow) {
+	err = reconcilePorts(ctx, func(context.Context) (map[int]string, error) { return map[int]string{port: "node"}, nil }, ranges, openTestForward(ctx), io.Discard, io.Discard, func(rows []portRow) {
 		snapshots = append(snapshots, rows)
 		if len(snapshots) == 1 {
 			_ = occupied.Close()
 		} else {
 			cancel()
 		}
-	}, nil)
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

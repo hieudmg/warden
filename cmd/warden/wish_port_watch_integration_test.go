@@ -50,7 +50,7 @@ func TestWishPortWatchNativeConcurrentRelayAndRevocation(t *testing.T) {
 	}, http.StatusCreated)
 
 	ctx, cancel := context.WithTimeout(j.ctx, 15*time.Second)
-	cmd := newWishProcess(ctx, j.bin, j.env, "wish", "port-watch", "watched", portText)
+	cmd := newWishProcess(ctx, j.bin, j.env, "port-watch", "watched", portText)
 	// Child writes to a file, so readiness and diagnostics are observable
 	// without sharing a bytes.Buffer with os/exec's writer.
 	output, err := os.Create(filepath.Join(t.TempDir(), "watch.log"))

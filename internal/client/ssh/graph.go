@@ -17,20 +17,14 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
-	"golang.org/x/crypto/ssh/agent"
 
-	"warden/internal/client/ssh/hostkey"
 	"warden/internal/model"
 )
 
 // handshakeTimeout bounds protocol exchanges on deadline-capable sockets.
-// Forwarded SSH channels do not support deadlines; DialChain closes its
+// Forwarded SSH channels do not support deadlines; dialChain closes its
 // outer socket on request cancellation to interrupt those exchanges.
 const handshakeTimeout = 15 * time.Second
-
-// clientAgents tracks the local ssh-agent keyring attached to each
-// established client so sessions can request agent forwarding.
-var clientAgents sync.Map // *ssh.Client -> agent.Agent
 
 // Graph owns the SSH clients that connect a target through its ordered jump
 // chain. The target client is borrowed by operation-specific callers until
@@ -46,7 +40,7 @@ type Graph struct {
 // reusable graph owning every established client. On failure all partially
 // established clients are closed and no graph is returned.
 func DialGraph(ctx context.Context, bundle model.SSHBundle, opts DialOptions) (*Graph, error) {
-	target, chain, err := DialChain(ctx, bundle, opts)
+	target, chain, err := dialChain(ctx, bundle, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -76,7 +70,6 @@ func (g *Graph) Close() error {
 			if err := g.chain[i].Close(); err != nil && g.err == nil {
 				g.err = err
 			}
-			clientAgents.Delete(g.chain[i])
 		}
 	})
 	return g.err
@@ -91,25 +84,15 @@ func DefaultKnownHostsPath() string {
 	return filepath.Join(home, ".ssh", "known_hosts")
 }
 
-// DialTarget connects through the bundle's ordered jump chain (first hop
-// first) and returns an established client connected to the target. On
-// failure all intermediate connections are closed and no partial client is
-// returned.
-func DialTarget(ctx context.Context, bundle model.SSHBundle, opts DialOptions) (*ssh.Client, error) {
-	client, _, err := DialChain(ctx, bundle, opts)
-	return client, err
-}
-
-// DialChain connects through the bundle's ordered jump chain (first hop
+// dialChain connects through the bundle's ordered jump chain (first hop
 // first) and returns the established target client together with every
 // client in the chain (jump hosts first, target last). Callers that must
 // tear down the whole graph — such as long-lived tunnels — close every
 // returned client. On failure all partially established clients are
 // closed and nil is returned.
-func DialChain(ctx context.Context, bundle model.SSHBundle, opts DialOptions) (*ssh.Client, []*ssh.Client, error) {
-	cb, err := opts.hostKeyCallback()
-	if err != nil {
-		return nil, nil, err
+func dialChain(ctx context.Context, bundle model.SSHBundle, opts DialOptions) (*ssh.Client, []*ssh.Client, error) {
+	if opts.HostKeyCallback == nil {
+		return nil, nil, errors.New("SSH host-key verification callback is required")
 	}
 
 	var clients []*ssh.Client
@@ -147,28 +130,26 @@ func DialChain(ctx context.Context, bundle model.SSHBundle, opts DialOptions) (*
 		return nil, nil, fmt.Errorf("connect %s %q: %w", kind, node.Name, err)
 	}
 	for _, hop := range bundle.Jumps {
-		reportProgress(opts.Progress, "Connecting to "+hop.Name+"...")
-		nc, err := dialNode(ctx, hop, dialTCP, cb, opts)
+		nc, err := dialNode(hop, dialTCP, opts)
 		if err != nil {
 			return fail("jump", hop, err)
 		}
-		clients = append(clients, nc.client)
-		via = nc.client
+		clients = append(clients, nc)
+		via = nc
 	}
 
-	reportProgress(opts.Progress, "Connecting to "+bundle.Target.Name+"...")
-	nc, err := dialNode(ctx, bundle.Target, dialTCP, cb, opts)
+	nc, err := dialNode(bundle.Target, dialTCP, opts)
 	if err != nil {
 		return fail("target", bundle.Target, err)
 	}
-	clients = append(clients, nc.client)
+	clients = append(clients, nc)
 	// Hand off a live graph only after disarming the construction watcher;
 	// cancellation of a completed request must not close a reusable graph.
 	stopWatch()
 	if err := ctx.Err(); err != nil {
 		return fail("target", bundle.Target, err)
 	}
-	return nc.client, clients, nil
+	return nc, clients, nil
 }
 
 // closeOnCancel returns a stop function that joins any running close before
@@ -186,36 +167,8 @@ func closeOnCancel(ctx context.Context, conn net.Conn) func() {
 	})
 }
 
-// hostKeyCallback resolves the verification callback from DialOptions,
-// defaulting to strict known_hosts verification.
-func (o DialOptions) hostKeyCallback() (ssh.HostKeyCallback, error) {
-	if o.HostKeyCallback != nil {
-		return o.HostKeyCallback, nil
-	}
-	path := o.KnownHostsPath
-	if path == "" {
-		path = DefaultKnownHostsPath()
-	}
-	if path == "" {
-		return nil, errors.New("cannot determine known_hosts path; set HOME or pass KnownHostsPath")
-	}
-	return hostkey.Callback(path, o.AcceptNew, o.Terminal)
-}
-
-// nodeClient is a dialed SSH client plus the optional local ssh-agent
-// connection used to authenticate it.
-type nodeClient struct {
-	client    *ssh.Client
-	agentConn net.Conn
-	keyring   agent.Agent
-}
-
-// dialNode establishes one SSH connection: to node directly, through the
-// previous hop's client (when via is non-nil), and optionally through the
-// node's HTTP CONNECT proxy. When the node has no explicit credential, the
-// local ssh-agent is tried and, on success, kept available for agent
-// forwarding.
-func dialNode(ctx context.Context, node model.SSHNode, dialTCP func(string) (net.Conn, error), cb ssh.HostKeyCallback, opts DialOptions) (*nodeClient, error) {
+// dialNode establishes one SSH connection using only the saved target credentials.
+func dialNode(node model.SSHNode, dialTCP func(string) (net.Conn, error), opts DialOptions) (*ssh.Client, error) {
 	addr := net.JoinHostPort(node.Host, strconv.Itoa(node.Port))
 
 	var raw net.Conn
@@ -229,24 +182,10 @@ func dialNode(ctx context.Context, node model.SSHNode, dialTCP func(string) (net
 		return nil, err
 	}
 
-	nc := &nodeClient{}
-	stopAgentWatch := func() {}
-	if !opts.DisableAgent && len(node.Password) == 0 && len(node.PrivateKey) == 0 {
-		if sock := os.Getenv("SSH_AUTH_SOCK"); sock != "" {
-			if agConn, derr := (&net.Dialer{}).DialContext(ctx, "unix", sock); derr == nil {
-				nc.agentConn = agConn
-				nc.keyring = agent.NewClient(agConn)
-				// Closing the remote socket alone cannot interrupt an agent
-				// request made by NewClientConn during authentication.
-				stopAgentWatch = closeOnCancel(ctx, agConn)
-			}
-		}
-	}
-
 	config := &ssh.ClientConfig{
 		User:            node.Username,
-		Auth:            authMethods(node, nc.keyring),
-		HostKeyCallback: cb,
+		Auth:            authMethods(node),
+		HostKeyCallback: opts.HostKeyCallback,
 	}
 
 	// Bound the handshake on transports with deadline support.
@@ -258,34 +197,19 @@ func dialNode(ctx context.Context, node model.SSHNode, dialTCP func(string) (net
 		c.SetDeadline(time.Now().Add(timeout))
 	}
 	conn, chans, reqs, err := ssh.NewClientConn(raw, addr, config)
-	stopAgentWatch()
 	if c, ok := raw.(interface{ SetDeadline(time.Time) error }); ok {
 		c.SetDeadline(time.Time{})
 	}
 	if err != nil {
-		if nc.agentConn != nil {
-			nc.agentConn.Close()
-		}
 		raw.Close()
 		return nil, err
 	}
 
-	nc.client = ssh.NewClient(conn, chans, reqs)
-	if nc.keyring != nil {
-		clientAgents.Store(nc.client, nc.keyring)
-		go func() {
-			nc.client.Wait()
-			nc.agentConn.Close()
-			clientAgents.Delete(nc.client)
-		}()
-	}
-	return nc, nil
+	return ssh.NewClient(conn, chans, reqs), nil
 }
 
-// authMethods returns the SSH authentication methods for a node: password,
-// private key (with optional passphrase), then the local ssh-agent as a
-// fallback when no explicit credential is configured.
-func authMethods(node model.SSHNode, keyring agent.Agent) []ssh.AuthMethod {
+// authMethods returns the authentication methods for a saved password or private key.
+func authMethods(node model.SSHNode) []ssh.AuthMethod {
 	var methods []ssh.AuthMethod
 	if len(node.Password) > 0 {
 		methods = append(methods, ssh.Password(string(node.Password)))
@@ -295,9 +219,6 @@ func authMethods(node model.SSHNode, keyring agent.Agent) []ssh.AuthMethod {
 		if err == nil {
 			methods = append(methods, ssh.PublicKeys(signer))
 		}
-	}
-	if len(methods) == 0 && keyring != nil {
-		methods = append(methods, ssh.PublicKeysCallback(keyring.Signers))
 	}
 	return methods
 }

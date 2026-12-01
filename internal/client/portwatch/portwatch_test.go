@@ -44,52 +44,40 @@ func TestParseListeningPorts(t *testing.T) {
 		"LISTEN 0 128 [::]:5000 [::]:*\n" +
 		"LISTEN 0 128 0.0.0.0:8080 0.0.0.0:*\n" +
 		"ESTAB 0 0 127.0.0.1:6000 127.0.0.1:80\n"
-	got, err := parseListeningPorts(output, false)
+	got, err := ParseIPv4LoopbackListeners(output, false)
 	if err != nil {
-		t.Fatalf("parseListeningPorts: %v", err)
+		t.Fatalf("ParseIPv4LoopbackListeners: %v", err)
 	}
-	if want := (map[int]string{3000: "", 5000: "", 8080: ""}); !reflect.DeepEqual(got, want) {
-		t.Fatalf("parseListeningPorts = %v, want %v", got, want)
+	if want := (map[int]string{3000: "", 8080: ""}); !reflect.DeepEqual(got, want) {
+		t.Fatalf("ParseIPv4LoopbackListeners = %v, want %v", got, want)
 	}
 }
 
 func TestParseListeningPortsProcessMetadata(t *testing.T) {
 	fixture := "LISTEN 0 511 127.0.0.1:3000 0.0.0.0:* users:((\"node worker\",pid=8421,fd=22),(\"node worker\",pid=8419,fd=22))\n" +
-		"LISTEN 0 511 [::]:3000 [::]:* users:((\"api\x1b\u009b\u202e\",pid=8490,fd=9))\n" +
+		"LISTEN 0 511 0.0.0.0:3000 0.0.0.0:* users:((\"api\x1b\u009b\u202e\",pid=8490,fd=9))\n" +
 		"LISTEN 0 128 192.0.2.12:443 0.0.0.0:*\n" +
 		"LISTEN 0 128 *:8080 *:* users:((\"zeta\",pid=325,fd=3),(\"alpha\",pid=324,fd=4))\n" +
 		"LISTEN 0 128 127.0.0.1:9000 0.0.0.0:* users:((unreadable))\n" +
 		"LISTEN 0 128 127.0.0.1:9500 0.0.0.0:* users:((\"extra\",pid=77,fd=3))\n" +
 		"ESTAB 0 0 127.0.0.1:6000 127.0.0.1:80 users:((\"curl\",pid=435,fd=4))\n"
-	want := map[int]string{443: "", 3000: "api", 8080: "alpha", 9000: "", 9500: "extra"}
-	if got, err := parseListeningPorts(fixture, true); err != nil || !reflect.DeepEqual(got, want) {
+	want := map[int]string{3000: "api", 8080: "alpha", 9000: "", 9500: "extra"}
+	if got, err := ParseIPv4LoopbackListeners(fixture, true); err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("process scan = %v, %v; want %v", got, err, want)
 	}
 }
 
-func TestScanListeningPortsUsesOnlyPlainCommand(t *testing.T) {
-	var commands []string
-	got, err := scanListeningPorts(context.Background(), func(_ context.Context, command string) (string, error) {
-		commands = append(commands, command)
-		return "LISTEN 0 128 127.0.0.1:3000 0.0.0.0:*\n", nil
-	})
-	want := map[int]string{3000: ""}
-	if err != nil || !reflect.DeepEqual(got, want) || !reflect.DeepEqual(commands, []string{"ss -H -ltn"}) {
-		t.Fatalf("scan = %v, %v with commands %v; want %v with only plain command", got, err, commands, want)
-	}
-}
-
 func TestParseListeningPortsRejectsMalformedListenRow(t *testing.T) {
-	if _, err := parseListeningPorts("LISTEN 0 128 missing-port 0.0.0.0:*\n", false); err == nil {
-		t.Fatal("parseListeningPorts succeeded on malformed LISTEN row, want error")
+	if _, err := ParseIPv4LoopbackListeners("LISTEN 0 128 missing-port 0.0.0.0:*\n", false); err == nil {
+		t.Fatal("ParseIPv4LoopbackListeners succeeded on malformed LISTEN row, want error")
 	}
 }
 
 func TestPortForwardRelaysAndBindsLoopback(t *testing.T) {
 	port := unusedLocalPort(t)
-	forward, err := newPortForward(echoPortDialer{}, port)
+	forward, err := newHostedForward(context.Background(), port, echoHostedRelay, make(chan struct{}, 1))
 	if err != nil {
-		t.Fatalf("newPortForward: %v", err)
+		t.Fatalf("newHostedForward: %v", err)
 	}
 	address := forward.listener.Addr().String()
 	host, _, err := net.SplitHostPort(address)
@@ -146,7 +134,7 @@ func TestWatchPortsClosesForwardWhenRemotePortDisappears(t *testing.T) {
 		}
 	}
 	var stdout, stderr strings.Builder
-	if err := watchPorts(ctx, scan, ranges, echoPortDialer{}, &stdout, &stderr, time.Millisecond); err != nil {
+	if err := reconcilePorts(ctx, scan, ranges, openTestForward(ctx), &stdout, &stderr, nil); err != nil {
 		t.Fatalf("watchPorts: %v", err)
 	}
 	localURL := "http://127.0.0.1:" + strconv.Itoa(port) + "/"
@@ -180,7 +168,7 @@ func TestWatchPortsStopsAndClosesForwardsWhenListenerScanFails(t *testing.T) {
 		return nil, cause
 	}
 	var stdout, stderr strings.Builder
-	err = watchPorts(context.Background(), scan, ranges, echoPortDialer{}, &stdout, &stderr, time.Millisecond)
+	err = reconcilePorts(context.Background(), scan, ranges, openTestForward(context.Background()), &stdout, &stderr, nil)
 	if !errors.Is(err, cause) || !strings.Contains(err.Error(), "inspect remote TCP listeners") {
 		t.Fatalf("watchPorts error = %v, want wrapped ss failure", err)
 	}
@@ -190,37 +178,38 @@ func TestWatchPortsStopsAndClosesForwardsWhenListenerScanFails(t *testing.T) {
 	}
 }
 
-func TestPortForwardCloseDoesNotWaitForAnInFlightSSHForwardRequest(t *testing.T) {
-	port := unusedLocalPort(t)
-	dialer := &blockingPortDialer{started: make(chan struct{}), release: make(chan struct{})}
-	forward, err := newPortForward(dialer, port)
+func TestHostedForwardCancelsAndJoinsRelay(t *testing.T) {
+	started, finished := make(chan struct{}), make(chan struct{})
+	forward, err := newHostedForward(context.Background(), unusedLocalPort(t), func(ctx context.Context, _ *net.TCPConn, _ int) {
+		close(started)
+		defer close(finished)
+		<-ctx.Done()
+	}, make(chan struct{}, 1))
 	if err != nil {
-		t.Fatalf("newPortForward: %v", err)
+		t.Fatal(err)
 	}
 	conn, err := net.DialTimeout("tcp", forward.listener.Addr().String(), time.Second)
 	if err != nil {
-		t.Fatalf("connect to forwarded port: %v", err)
+		t.Fatal(err)
 	}
 	defer conn.Close()
 	select {
-	case <-dialer.started:
+	case <-started:
 	case <-time.After(time.Second):
-		t.Fatal("forwarder did not start SSH dial")
+		t.Fatal("relay did not start")
 	}
-
 	closed := make(chan struct{})
-	go func() {
-		_ = forward.Close()
-		close(closed)
-	}()
+	go func() { _ = forward.Close(); close(closed) }()
 	select {
 	case <-closed:
-	case <-time.After(100 * time.Millisecond):
-		close(dialer.release)
-		<-closed
-		t.Fatal("Close waited for the in-flight SSH forward request")
+	case <-time.After(time.Second):
+		t.Fatal("forward did not close")
 	}
-	close(dialer.release)
+	select {
+	case <-finished:
+	default:
+		t.Fatal("forward closed before joining relay")
+	}
 }
 
 func TestWatchPortsReportsLocalBindConflictAndKeepsWatching(t *testing.T) {
@@ -249,7 +238,7 @@ func TestWatchPortsReportsLocalBindConflictAndKeepsWatching(t *testing.T) {
 		return map[int]string{port: ""}, nil
 	}
 	var stdout, stderr strings.Builder
-	if err := watchPorts(ctx, scan, ranges, echoPortDialer{}, &stdout, &stderr, time.Millisecond); err != nil {
+	if err := reconcilePorts(ctx, scan, ranges, openTestForward(ctx), &stdout, &stderr, nil); err != nil {
 		t.Fatalf("watchPorts: %v", err)
 	}
 	if scans < 2 {
@@ -278,24 +267,13 @@ func unusedLocalPort(t *testing.T) int {
 	return port
 }
 
-type echoPortDialer struct{}
-
-func (echoPortDialer) Dial(string, string) (net.Conn, error) {
-	client, server := net.Pipe()
-	go func() {
-		defer server.Close()
-		_, _ = io.Copy(server, server)
-	}()
-	return client, nil
+func echoHostedRelay(_ context.Context, conn *net.TCPConn, _ int) {
+	_, _ = io.Copy(conn, conn)
 }
 
-type blockingPortDialer struct {
-	started chan struct{}
-	release chan struct{}
-}
-
-func (d *blockingPortDialer) Dial(string, string) (net.Conn, error) {
-	close(d.started)
-	<-d.release
-	return nil, net.ErrClosed
+func openTestForward(ctx context.Context) func(int) (io.Closer, error) {
+	slots := make(chan struct{}, 8)
+	return func(port int) (io.Closer, error) {
+		return newHostedForward(ctx, port, echoHostedRelay, slots)
+	}
 }

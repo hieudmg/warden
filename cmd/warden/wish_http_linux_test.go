@@ -33,8 +33,8 @@ func TestWishHTTPRejectsNonterminalInputBeforeDispatch(t *testing.T) {
 		code       int
 		message    string
 	}{
-		{"device", "/dev/zero", 2, "wish http: BODY exceeds 1 MiB\n"},
-		{"directory", t.TempDir(), 1, "wish http: could not read stdin\n"},
+		{"device", "/dev/zero", 2, "http: BODY exceeds 1 MiB\n"},
+		{"directory", t.TempDir(), 1, "http: could not read stdin\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			input, err := os.Open(tc.path)
@@ -43,7 +43,7 @@ func TestWishHTTPRejectsNonterminalInputBeforeDispatch(t *testing.T) {
 			}
 			defer input.Close()
 			before := requests.Load()
-			code, out, stderr := j.invoke(t, input, "wish", "http", "POST", "fixture", "/")
+			code, out, stderr := j.invoke(t, input, "http", "POST", "fixture", "/")
 			if code != tc.code || len(out) != 0 || stderr != tc.message || requests.Load() != before {
 				t.Fatalf("status=%d stdout=%q stderr=%q dispatched=%t", code, out, stderr, requests.Load() != before)
 			}
@@ -74,7 +74,7 @@ func TestWishHTTPDoesNotReadTerminalInput(t *testing.T) {
 	}
 	defer terminal.Close()
 	defer input.Close()
-	code, out, stderr := j.invoke(t, input, "wish", "http", "POST", "fixture", "/")
+	code, out, stderr := j.invoke(t, input, "http", "POST", "fixture", "/")
 	if code != 0 || string(out) != "done" || stderr != "" {
 		t.Fatalf("terminal input: %d %q %q", code, out, stderr)
 	}

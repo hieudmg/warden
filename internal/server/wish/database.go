@@ -22,15 +22,15 @@ func (m *Manager) serveDB(ctx context.Context, conn *callerConn, stdin io.Reader
 	}
 	if err != nil || !wishwire.ValidProfile(string(fields[0])) ||
 		strings.ContainsRune(string(fields[1]), 0) || strings.TrimSpace(string(fields[2])) == "" {
-		fmt.Fprintln(stderr, "wish db: invalid request frame")
+		fmt.Fprintln(stderr, "db: invalid request frame")
 		return 2
 	}
 	bundle, err := m.resolver.ResolveDBBundleByName(ctx, string(fields[0]), string(fields[1]))
 	if err != nil {
 		if errors.Is(err, store.ErrValidation) {
-			fmt.Fprintln(stderr, "wish db: database selection is invalid")
+			fmt.Fprintln(stderr, "db: database selection is invalid")
 		} else {
-			reportBundleError(stderr, "wish db", err)
+			reportBundleError(stderr, "db", err)
 		}
 		return 1
 	}
@@ -39,7 +39,7 @@ func (m *Manager) serveDB(ctx context.Context, conn *callerConn, stdin io.Reader
 	if bundle.SSH != nil {
 		graph, err := dialStrictGraph(ctx, *bundle.SSH)
 		if err != nil {
-			fmt.Fprintln(stderr, "wish db: could not connect to tunnel (check routing, credentials and host trust)")
+			fmt.Fprintln(stderr, "db: could not connect to tunnel (check routing, credentials and host trust)")
 			return 1
 		}
 		defer graph.Close()
@@ -56,9 +56,9 @@ func (m *Manager) serveDB(ctx context.Context, conn *callerConn, stdin io.Reader
 	if err != nil {
 		if ctx.Err() == nil {
 			if errors.Is(err, clientdb.ErrHostedResultSets) {
-				fmt.Fprintf(stderr, "wish db: database result exceeds %d sets\n", clientdb.MaxHostedResultSets)
+				fmt.Fprintf(stderr, "db: database result exceeds %d sets\n", clientdb.MaxHostedResultSets)
 			} else {
-				fmt.Fprintln(stderr, "wish db: database operation failed")
+				fmt.Fprintln(stderr, "db: database operation failed")
 			}
 		}
 		return 1

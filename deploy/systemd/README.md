@@ -91,9 +91,9 @@ that authentication.
 
 Keep HTTP on loopback for a local proxy and restrict local access, or firewall
 the upstream so that only the authenticating proxy can reach it. Never let a
-client bypass the proxy. Direct HTTP clients can read legacy credentials and
-can enroll their own keys, enable Wish, and run commands on active SSH
-profiles using server-held credentials.
+client bypass the proxy. Direct HTTP clients can export plaintext backups,
+enroll their own keys, enable Wish, and use active profiles with server-held
+credentials.
 
 Wish is optional and inherits the HTTP bind host, including public or
 wildcard addresses, on a separate TCP port. You are responsible for firewalling

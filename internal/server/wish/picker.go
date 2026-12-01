@@ -14,11 +14,11 @@ func (m *Manager) pickShell(ctx context.Context, terminal *shellTerminal) int {
 	for ctx.Err() == nil {
 		choices, err := m.store.ListWishSSHChoices(ctx)
 		if err != nil {
-			fmt.Fprint(terminal.ch.Stderr(), "wish xssh: could not load active connections\r\n")
+			fmt.Fprint(terminal.ch.Stderr(), "xssh: could not load active connections\r\n")
 			return 1
 		}
 		if len(choices) == 0 {
-			fmt.Fprint(terminal.ch.Stderr(), "wish xssh: no active SSH connections\r\n")
+			fmt.Fprint(terminal.ch.Stderr(), "xssh: no active SSH connections\r\n")
 			return 1
 		}
 		choice, err := picker.SelectHosted(ctx, pickerTerminal{ctx, terminal}, choices)
@@ -27,7 +27,7 @@ func (m *Manager) pickShell(ctx context.Context, terminal *shellTerminal) int {
 		}
 		if err != nil {
 			if ctx.Err() == nil {
-				fmt.Fprint(terminal.ch.Stderr(), "wish xssh: could not run the connection picker (use an ANSI terminal)\r\n")
+				fmt.Fprint(terminal.ch.Stderr(), "xssh: could not run the connection picker (use an ANSI terminal)\r\n")
 			}
 			return 1
 		}

@@ -21,11 +21,21 @@ import (
 )
 
 // insecureHostKey disables host-key verification for transport tests;
-// host-key verification itself is covered in hostkey_test.go.
+// the actual host trust policy is tested in the Wish package.
 var insecureHostKey = ssh.InsecureIgnoreHostKey()
 
 func testOptions() DialOptions {
 	return DialOptions{HostKeyCallback: insecureHostKey}
+}
+
+// Use the same DialGraph + RunCommandOnClient composition as the Hub.
+func runCommand(ctx context.Context, bundle model.SSHBundle, command string, streams Streams, opts DialOptions) error {
+	graph, err := DialGraph(ctx, bundle, opts)
+	if err != nil {
+		return err
+	}
+	defer graph.Close()
+	return RunCommandOnClient(ctx, graph.Target(), command, streams)
 }
 
 func targetNode(name, addr string) model.SSHNode {
@@ -61,14 +71,14 @@ func TestRunCommandOnClient(t *testing.T) {
 	target.Username = "user"
 	target.Password = []byte("s3cret")
 
-	client, err := DialTarget(context.Background(), model.SSHBundle{Target: target}, testOptions())
+	graph, err := DialGraph(context.Background(), model.SSHBundle{Target: target}, testOptions())
 	if err != nil {
-		t.Fatalf("DialTarget: %v", err)
+		t.Fatalf("DialGraph: %v", err)
 	}
-	defer client.Close()
+	defer graph.Close()
 
 	var stdout bytes.Buffer
-	if err := RunCommandOnClient(context.Background(), client, "echo borrowed", Streams{Stdout: &stdout}); err != nil {
+	if err := RunCommandOnClient(context.Background(), graph.Target(), "echo borrowed", Streams{Stdout: &stdout}); err != nil {
 		t.Fatalf("RunCommandOnClient: %v", err)
 	}
 	if got, want := strings.TrimSpace(stdout.String()), "borrowed"; got != want {
@@ -266,7 +276,7 @@ func TestRunCommandThroughProxyWithAuth(t *testing.T) {
 	}
 }
 
-func TestDialTargetFailsWhenJumpUnreachable(t *testing.T) {
+func TestDialGraphFailsWhenJumpUnreachable(t *testing.T) {
 	t.Parallel()
 
 	srv := newTestSSHServer(t, "s3cret", nil)
@@ -279,12 +289,12 @@ func TestDialTargetFailsWhenJumpUnreachable(t *testing.T) {
 	targetNode.Username = "user"
 	targetNode.Password = []byte("s3cret")
 
-	_, err := DialTarget(context.Background(), model.SSHBundle{
+	_, err := DialGraph(context.Background(), model.SSHBundle{
 		Target: targetNode,
 		Jumps:  []model.SSHNode{jumpNode},
 	}, testOptions())
 	if err == nil {
-		t.Fatal("DialTarget succeeded through unreachable jump, want error")
+		t.Fatal("DialGraph succeeded through unreachable jump, want error")
 	}
 }
 

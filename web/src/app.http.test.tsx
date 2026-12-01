@@ -29,7 +29,7 @@ beforeEach(() => {
     if (path === "/api/v1/groups/1" && method === "PUT") { groupName = payload.name; return json({ id: 1, name: groupName }) }
     if (path === "/api/v1/groups/1" && method === "DELETE") { groupDeleted = true; return new Response(null, { status: 204 }) }
     if (path === "/api/v1/data/import" && method === "POST") { imported = true; return json({ imported: true }) }
-    if (["/api/v1/ssh-connections", "/api/v1/db-connections", "/api/v1/key-pairs", "/api/v1/projects"].includes(path)) return json([])
+    if (["/api/v1/ssh-connections", "/api/v1/db-connections", "/api/v1/key-pairs"].includes(path)) return json([])
     throw new Error(`Unexpected API request: ${method} ${path}`)
   }))
 })
@@ -48,7 +48,7 @@ describe("App HTTP integration", () => {
     await user.upload(within(dialog).getByLabelText("Export file"), new File(['{"format":"warden-data","version":1}'], "warden-data.json", { type: "application/json" }))
     await user.click(within(dialog).getByRole("button", { name: "Import" }))
     expect(await screen.findByText("imported-api")).toBeInTheDocument()
-    for (const path of ["http-connections", "ssh-connections", "db-connections", "groups", "key-pairs", "projects"]) {
+    for (const path of ["http-connections", "ssh-connections", "db-connections", "groups", "key-pairs"]) {
       expect(calls.filter(call => call.path === `/api/v1/${path}` && call.method === "GET")).toHaveLength(2)
     }
     await user.click(screen.getByRole("button", { name: "Edit imported-api" }))

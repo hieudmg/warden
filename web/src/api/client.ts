@@ -10,10 +10,6 @@ import type {
   KeyPairRequest,
   KeyPairSummary,
   KeyPairVault,
-  Project,
-  ProjectRequest,
-  Report,
-  ReportRequest,
   SSHConnection,
   SSHConnectionRequest,
   WishConfiguration,
@@ -195,19 +191,6 @@ export const api = {
     request<void>(`/api/v1/key-pairs/${id}`, { method: "DELETE" }).then(() => undefined),
   keyPairDependents: (id: number): Promise<DependentsResponse> =>
     request<DependentsResponse>(`/api/v1/key-pairs/${id}/dependents`) as Promise<DependentsResponse>,
-
-  // Projects and reports
-  listProjects: (signal?: AbortSignal): Promise<Project[]> =>
-    request<Project[]>("/api/v1/projects", { signal }) as Promise<Project[]>,
-  createProject: (payload: ProjectRequest): Promise<Project> =>
-    request<Project>("/api/v1/projects", { method: "POST", json: payload }) as Promise<Project>,
-  listReports: (project: string, signal?: AbortSignal): Promise<Report[]> =>
-    request<Report[]>(
-      `/api/v1/projects/${encodeURIComponent(project)}/reports`,
-      { signal },
-    ) as Promise<Report[]>,
-  createReport: (payload: ReportRequest): Promise<Report> =>
-    request<Report>("/api/v1/reports", { method: "POST", json: payload }) as Promise<Report>,
 
   // Data transfer (migration between servers). The export is plaintext and
   // contains secrets, so callers must warn before requesting or submitting it.

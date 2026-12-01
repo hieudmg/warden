@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"net"
@@ -20,101 +21,99 @@ import (
 	"warden/internal/wishwire"
 )
 
-func runWish(args []string, stdout, stderr io.Writer, opts config.ClientOptions, mode outputMode) int {
-	if len(args) > 0 && args[0] == "port-watch" {
-		return runWishPortWatch(args[1:], stdout, stderr, opts, mode)
-	}
-	if len(args) > 0 && args[0] == "cp" {
-		return runWishCP(args[1:], stdout, stderr, opts)
-	}
-	if len(args) > 0 && args[0] == "http" {
-		return runWishHTTP(args[1:], os.Stdin, stdout, stderr, opts)
-	}
-	if len(args) > 0 && args[0] == "db" {
-		return runWishDB(args[1:], stdout, stderr, opts, mode)
-	}
-	if len(args) > 0 && args[0] == "config" {
-		return runWishConfig(args[1:], stdout, stderr, opts, mode)
-	}
-	const usage = `Usage:
-  warden wish ssh <connection> <command>
-  warden wish xssh [connection]
-  warden wish cp [--] <source> <destination>
-  warden [-n|-i] wish port-watch <active-SSH-profile> <port-ranges>
-  warden [-n|-i] wish db <profile>[/database] "SQL"
-  warden wish http [--content-type TYPE] METHOD CONNECTION PATH [BODY]
-  warden [-n|-i] wish config search <query>`
-	if len(args) == 0 || (len(args) == 1 && isHelp(args[0])) ||
-		(len(args) == 2 && (args[0] == "ssh" || args[0] == "xssh") && isHelp(args[1])) {
+func runSSH(args []string, stdout, stderr io.Writer, opts config.ClientOptions) int {
+	const usage = "Usage: warden ssh <connection> <command>"
+	if len(args) == 1 && isHelp(args[0]) {
+		printHelpAudience(stdout, "Run one remote command.\nTry: warden ssh prod \"uname -a\"\n",
+			"Run one remote command using an exact configured SSH connection name.\nTry: warden -n ssh prod \"uname -a\"\n")
 		fmt.Fprintln(stdout, usage)
-		io.WriteString(stdout, `Experimental: use saved SSH, database, and HTTP profiles through Wish.
-The Hub keeps target credentials. Every enrolled Wish key can use every
-active profile, including database and HTTP writes allowed by its credentials.
-Requires native OpenSSH (ssh on PATH). Use the Wish server's host:port
-(bracket IPv6), not the target address or the Hub web URL.
-Example client.json: {"wish_addr": "warden.example:2222"}
-WARDEN_WISH_ADDR overrides wish_addr when set, without reading client.json.
-Otherwise the file is selected by --config (before wish), then
-WARDEN_CLIENT_CONFIG, then the default client.json.
-Pin the verified Wish key for that address in ~/.ssh/known_hosts
-(%USERPROFILE%\.ssh\known_hosts on Windows).
-WARDEN_WISH_CLIENT_KNOWN_HOSTS overrides the default with a single file.
-Unknown or changed Wish listener keys are rejected without prompting or writing.
-OpenSSH uses its usual identities, SSH config, and agent if available.
-WARDEN_WISH_CLIENT_KEY adds a key file with -i; other identities remain eligible.
-Blank or missing override paths are errors. OpenSSH may prompt for a key passphrase.
-Separate stdout, stderr, and the remote exit status are preserved.
-wish ssh uses no shell session or PTY. wish xssh requires an interactive terminal
-and opens a shell on the target, not the Hub. Omit the connection to pick
-an active profile; Escape or Ctrl-C exits the picker. On Linux servers only
-wish xssh can approve an unknown target or jump host key. It saves approvals
-in ~/.warden-wish/approved_hosts, not the administrator's known_hosts.
-wish db, http, config search, cp, and port-watch use no Hub shell or PTY.
-wish cp needs native rsync on the caller and target, not the Hub.
-wish port-watch binds selected target TCP ports on caller loopback only.
-Run each with --help for details.
-No Wish command forwards your agent or uses the Hub HTTP API.
+		fmt.Fprint(stdout, `Pass the complete command as one quoted argument. Remote stdout and stderr stream
+separately, with the remote command's exit status. No shell session or PTY; stdin is not forwarded.
 `)
+		printWishSetup(stdout)
 		return 0
 	}
-	if len(args) > 0 && len(args) <= 2 && args[0] == "xssh" {
-		profile := ""
-		if len(args) == 2 {
-			profile = args[1]
-			if strings.TrimSpace(profile) == "" {
-				fmt.Fprintln(stderr, usage)
-				return 2
-			}
-		}
-		if mode != outputModeInteractive || !writerIsTerminal(os.Stdin) || !writerIsTerminal(stdout) {
-			fmt.Fprintln(stderr, "wish xssh: requires an interactive terminal")
-			return 1
-		}
-		request, err := wishwire.EncodeXSSH(profile)
-		if err != nil {
-			fmt.Fprintf(stderr, "wish xssh: %v\n", err)
-			return 2
-		}
-		code, err := runWishOpenSSH(request, os.Stdin, stdout, stderr, opts)
-		if err != nil {
-			fmt.Fprintf(stderr, "wish xssh: %v\n", err)
-		}
-		return code
-	}
-	if len(args) != 3 || args[0] != "ssh" {
+	args, positional := positionalArgs(args)
+	if !positional || len(args) != 2 {
 		fmt.Fprintln(stderr, usage)
 		return 2
 	}
-	request, err := wishwire.Encode(args[1], args[2])
+	request, err := wishwire.Encode(args[0], args[1])
 	if err != nil {
-		fmt.Fprintf(stderr, "wish ssh: %v\n", err)
+		fmt.Fprintf(stderr, "ssh: %v\n", err)
 		return 2
 	}
 	code, err := runWishOpenSSH(request, nil, stdout, stderr, opts)
 	if err != nil {
-		fmt.Fprintf(stderr, "wish ssh: %v\n", err)
+		fmt.Fprintf(stderr, "ssh: %v\n", err)
 	}
 	return code
+}
+
+func runXSSH(args []string, stdout, stderr io.Writer, opts config.ClientOptions, mode outputMode) int {
+	const usage = "Usage: warden xssh [connection]"
+	fs := flag.NewFlagSet("xssh", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.Usage = func() {}
+	if err := fs.Parse(args); err != nil || len(args) == 1 && isHelp(args[0]) {
+		if err != nil && !errors.Is(err, flag.ErrHelp) {
+			return 2
+		}
+		printHelpAudience(stdout, "Open an interactive SSH shell.\nTry: warden xssh prod\n",
+			"Prefer ssh for scripted execution.\n")
+		fmt.Fprintln(stdout, usage)
+		fmt.Fprint(stdout, `Open a shell on the target, not the Hub. An interactive terminal is required;
+-n cannot be used with xssh. Omit the connection to open a picker of active
+profiles. The picker returns after the target shell exits; Escape or Ctrl-C
+exits the picker. On Linux servers only, xssh can prompt to approve unknown
+target and jump keys in the Hub's ~/.warden-wish/approved_hosts; it never
+writes the administrator's known_hosts. Changed or revoked keys are rejected.
+Use ssh for one-shot jobs; xssh is not a headless command runner.
+`)
+		printWishSetup(stdout)
+		return 0
+	}
+	profile := fs.Arg(0)
+	if fs.NArg() > 1 || fs.NArg() == 1 && strings.TrimSpace(profile) == "" {
+		fmt.Fprintln(stderr, usage)
+		return 2
+	}
+	if mode != outputModeInteractive || !writerIsTerminal(os.Stdin) || !writerIsTerminal(stdout) {
+		fmt.Fprintln(stderr, "xssh: requires an interactive terminal")
+		return 1
+	}
+	request, err := wishwire.EncodeXSSH(profile)
+	if err != nil {
+		fmt.Fprintf(stderr, "xssh: %v\n", err)
+		return 2
+	}
+	code, err := runWishOpenSSH(request, os.Stdin, stdout, stderr, opts)
+	if err != nil {
+		fmt.Fprintf(stderr, "xssh: %v\n", err)
+	}
+	return code
+}
+
+func printWishSetup(w io.Writer) {
+	io.WriteString(w, `
+Configuration:
+  Use the Hub's Wish SSH address (host:port, bracket IPv6), not a web URL.
+  Example client.json: {"wish_addr": "warden.example:2222"}
+  WARDEN_WISH_ADDR overrides wish_addr when set, without reading client.json.
+  Otherwise file selection is --config, WARDEN_CLIENT_CONFIG, then client.json
+  under the OS user config directory (e.g. ~/.config/warden or %APPDATA%\warden).
+  There is no default address or HTTP fallback. upgrade uses no client config.
+
+Authentication and host-key verification:
+  Requires native OpenSSH (ssh on PATH) and a dedicated, enrolled caller key.
+  OpenSSH uses its normal SSH configuration, identities, and agent if available.
+  WARDEN_WISH_CLIENT_KEY adds an identity with -i without excluding other keys.
+  Pin the verified listener key in ~/.ssh/known_hosts (%USERPROFILE%\.ssh\known_hosts
+  on Windows) or set WARDEN_WISH_CLIENT_KNOWN_HOSTS to one file. Unknown or changed
+  Wish listener keys are rejected without prompting or writing; no agent forwarding.
+  Every enrolled Wish key can use every active profile, with the permissions of
+  the saved credentials. Those credentials remain on the Hub.
+`)
 }
 
 func runWishOpenSSH(request string, stdin io.Reader, stdout, stderr io.Writer, opts config.ClientOptions) (int, error) {

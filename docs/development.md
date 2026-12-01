@@ -5,7 +5,9 @@
 - Go toolchain from `go.mod`
 - Node `^20.19.0 || >=22.12.0`
 - npm `>=10`
-- Linux end-to-end tests also require Bash 4+, `curl`, `openssl`, and `jq`
+- Linux Hub smoke tests require Bash 4+, `curl`, `openssl`, and `jq`.
+- Native hosted journeys use OpenSSH, rsync with `--no-s`, and (on Linux) a PTY.
+  The Go tests launch disposable local peers and never need a deployed Hub.
 
 The server embeds the generated Vite distribution. Clean-checkout server
 builds and tests therefore build the frontend first through Make targets.
@@ -21,8 +23,12 @@ bash scripts/test.sh
 ```
 
 `make test` runs frontend tests, installer smoke tests, and Go tests.
-`scripts/test.sh` starts an ephemeral local server and exercises the API and
-CLI without using real credentials or persistent state.
+`scripts/test.sh` starts a loopback server and checks the web/API and offline
+help. `go test -v ./cmd/warden` runs the disposable native client journeys for
+SSH, interactive SSH, DB, HTTP, search, copy and port watch.
+
+Files under `docs/superpowers/` are historical design records; follow the
+current CLI and deployment guides for operational instructions.
 
 The generated frontend distribution at `internal/web/dist/` is gitignored.
 
@@ -75,6 +81,14 @@ bash scripts/test-installers.sh
 ```
 
 The smoke test uses local fake release assets and verifies checksum handling,
-interactive defaults, custom config paths, upgrades, state preservation, and
-generated systemd units. PowerShell execution requires a Windows or PowerShell
-host.
+fresh Wish address entry, legacy and invalid config rejection, custom paths,
+upgrades, state preservation, and generated systemd units. It requires Python 3
+for the existing-client cases.
+
+Run `pwsh -NoProfile -File scripts/test-install-client-config.ps1` (or use
+`powershell.exe` on Windows) to smoke-test the production PowerShell config
+helpers: fresh JSON creation and refusal to overwrite. This does not exercise
+full Windows installer orchestration, native binary publication or user
+environment updates. The installer lock fixtures under `internal/upgrade`
+require native Windows PowerShell; a Windows cross-build only checks Go
+compilation.

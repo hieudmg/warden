@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
-	"crypto/subtle"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -13,7 +12,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"golang.org/x/crypto/ssh"
 )
@@ -281,97 +279,6 @@ func readPacket(conn net.Conn) ([]byte, error) {
 // Minimal SSH test server: password auth plus direct-tcpip forwarding so
 // jump chains and DB tunnels can be exercised in-process.
 // ---------------------------------------------------------------------------
-
-type tunnelSSHServer struct {
-	addr    string
-	hostKey ssh.PublicKey
-	ln      net.Listener
-
-	mu   sync.Mutex
-	open int
-}
-
-func newTunnelSSHServer(t *testing.T, password string) *tunnelSSHServer {
-	t.Helper()
-
-	cfg := &ssh.ServerConfig{
-		PasswordCallback: func(conn ssh.ConnMetadata, pass []byte) (*ssh.Permissions, error) {
-			if subtle.ConstantTimeCompare(pass, []byte(password)) == 1 {
-				return nil, nil
-			}
-			return nil, errAuthFailed
-		},
-	}
-	hostSigner := newTestSigner(t)
-	cfg.AddHostKey(hostSigner)
-
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("ssh listen: %v", err)
-	}
-	srv := &tunnelSSHServer{
-		addr:    ln.Addr().String(),
-		hostKey: hostSigner.PublicKey(),
-		ln:      ln,
-	}
-	go func() {
-		for {
-			conn, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			go srv.handleConn(conn, cfg)
-		}
-	}()
-	t.Cleanup(func() { ln.Close() })
-	return srv
-}
-
-func (s *tunnelSSHServer) handleConn(conn net.Conn, cfg *ssh.ServerConfig) {
-	sconn, chans, reqs, err := ssh.NewServerConn(conn, cfg)
-	if err != nil {
-		conn.Close()
-		return
-	}
-	s.mu.Lock()
-	s.open++
-	s.mu.Unlock()
-	defer func() {
-		sconn.Close()
-		s.mu.Lock()
-		s.open--
-		s.mu.Unlock()
-	}()
-	go ssh.DiscardRequests(reqs)
-
-	for newCh := range chans {
-		switch newCh.ChannelType() {
-		case "direct-tcpip":
-			go forwardDirectTCPIP(newCh)
-		default:
-			newCh.Reject(ssh.UnknownChannelType, "unsupported channel type")
-		}
-	}
-}
-
-func (s *tunnelSSHServer) openConns() int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.open
-}
-
-// waitClosed polls until no SSH connections remain, failing after timeout.
-func (s *tunnelSSHServer) waitClosed(t *testing.T) {
-	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if s.openConns() == 0 {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatalf("ssh server still has %d open connections", s.openConns())
-}
 
 // forwardDirectTCPIP forwards a direct-tcpip channel to the requested host,
 // enabling ssh.Client.Dial through a jump server.

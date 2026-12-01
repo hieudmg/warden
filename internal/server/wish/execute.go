@@ -64,7 +64,7 @@ func dialStrictGraph(ctx context.Context, bundle model.SSHBundle) (*clientssh.Gr
 	trust := newHostTrust(clientssh.DefaultKnownHostsPath())
 	dialCtx, verify, finish := strictHostVerifier(ctx, 15*time.Second, trust.verify)
 	graph, err := clientssh.DialGraph(dialCtx, bundle, clientssh.DialOptions{
-		HostKeyCallback: verify, DisableAgent: true, MaxProxyResponseHeadBytes: 32 * 1024,
+		HostKeyCallback: verify, MaxProxyResponseHeadBytes: 32 * 1024,
 	})
 	finish(err == nil)
 	return graph, err
@@ -73,12 +73,12 @@ func dialStrictGraph(ctx context.Context, bundle model.SSHBundle) (*clientssh.Gr
 func (m *Manager) execute(ctx context.Context, profile, command string, stdout, stderr io.Writer) int {
 	bundle, err := m.activeBundle(ctx, profile)
 	if err != nil {
-		reportBundleError(stderr, "wish ssh", err)
+		reportBundleError(stderr, "ssh", err)
 		return 1
 	}
 	graph, err := dialStrictGraph(ctx, bundle)
 	if err != nil {
-		fmt.Fprintln(stderr, "wish ssh: could not connect to target (check routing, credentials and host trust)")
+		fmt.Fprintln(stderr, "ssh: could not connect to target (check routing, credentials and host trust)")
 		return 1
 	}
 	defer graph.Close()
@@ -97,7 +97,7 @@ func (m *Manager) execute(ctx context.Context, profile, command string, stdout, 
 		return exited.Status
 	}
 	if ctx.Err() == nil {
-		fmt.Fprintln(stderr, "wish ssh: remote command could not complete")
+		fmt.Fprintln(stderr, "ssh: remote command could not complete")
 	}
 	return 1
 }

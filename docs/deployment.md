@@ -13,7 +13,10 @@ They prompt for settings and are safe to rerun:
 - Windows client: `scripts/install-client.ps1`
 - Linux server: `scripts/install-server.sh`
 
-Client installers run in user scope. Linux server installer runs as the target
+Client installers run in user scope, prompt for the Wish SSH address only on
+fresh installs, and leave existing config unchanged. For a cutover from the
+HTTP-based CLI, see [CLI migration](cli-migration.md). The Linux server
+installer runs as the target
 service user and stores all server files under `~/.warden` by default:
 
 ```text
@@ -127,7 +130,7 @@ makes the database unreadable.
 
 For application-level migration, Warden Hub's **Export data** / **Import data**
 includes SSH, database and HTTP profiles (including archives), notes, shared
-groups, key pairs, projects and reports. Exports contain plaintext credentials,
+groups, key pairs, and retained Project and Report records. Exports contain plaintext credentials,
 including HTTP tokens and Basic usernames/passwords; transfer them securely and
 delete them after use. Import is atomic and only succeeds on an empty managed
 dataset. The destination re-encrypts secrets with its own master key. Legacy

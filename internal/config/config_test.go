@@ -5,7 +5,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
 
 func TestLoadServerDefaults(t *testing.T) {
@@ -125,42 +124,23 @@ func TestValidateListenAddrAllowsPublicAndWildcardHosts(t *testing.T) {
 	}
 }
 
-func TestLoadClientRejectsInvalidAPIBaseURL(t *testing.T) {
+func TestLoadWishAddrRejectsRetiredClientFieldsWithoutChangingConfig(t *testing.T) {
 	t.Parallel()
-
-	configPath := filepath.Join(t.TempDir(), "client.json")
-	writeTestFile(t, configPath, `{"api_base_url": "://bad"}`)
-
-	_, err := LoadClient(ClientOptions{ConfigPath: configPath, LookupEnv: emptyLookupEnv})
-	if err == nil {
-		t.Fatal("LoadClient() error = nil, want error")
-	}
-	if !strings.Contains(err.Error(), "api base") {
-		t.Fatalf("LoadClient() error = %v, want API base URL validation error", err)
-	}
-}
-
-func TestLoadClientParsesTimeoutWithEnvOverride(t *testing.T) {
-	t.Parallel()
-
-	configPath := filepath.Join(t.TempDir(), "client.json")
-	writeTestFile(t, configPath, `{
-  "api_base_url": "http://warden.internal:8080",
-  "timeout": "10s"
-}`)
-
-	cfg, err := LoadClient(ClientOptions{
-		ConfigPath: configPath,
-		LookupEnv: lookupEnvFromMap(map[string]string{
-			"WARDEN_CLIENT_TIMEOUT": "45s",
-		}),
-	})
-	if err != nil {
-		t.Fatalf("LoadClient() error = %v", err)
-	}
-
-	if cfg.Timeout != 45*time.Second {
-		t.Fatalf("Timeout = %v, want %v", cfg.Timeout, 45*time.Second)
+	for _, data := range []string{
+		`{"api_base_url":"https://web.example:8080"}`,
+		`{"timeout":"30s","api_base_url":"https://web.example:8080","wish_addr":"hub.example:2222"}`,
+		`{"timeout":"30s"}`,
+	} {
+		path := filepath.Join(t.TempDir(), "client.json")
+		writeTestFile(t, path, data)
+		got, err := LoadWishAddr(ClientOptions{ConfigPath: path, LookupEnv: emptyLookupEnv})
+		if got != "" || err == nil || !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), "remove") || !strings.Contains(err.Error(), "wish_addr") || !strings.Contains(err.Error(), "not the web URL") {
+			t.Errorf("LoadWishAddr(%s) = %q, %v, want actionable migration", data, got, err)
+		}
+		after, err := os.ReadFile(path)
+		if err != nil || string(after) != data {
+			t.Fatalf("config was changed: %q, %v", after, err)
+		}
 	}
 }
 
@@ -208,7 +188,7 @@ func TestLoadClientRejectsEmptyConfigPathEnvBeforeRead(t *testing.T) {
 	t.Parallel()
 
 	readCalled := false
-	_, err := LoadClient(ClientOptions{
+	_, err := LoadWishAddr(ClientOptions{
 		LookupEnv: lookupEnvFromMap(map[string]string{
 			clientConfigEnv: "   ",
 		}),
@@ -219,13 +199,13 @@ func TestLoadClientRejectsEmptyConfigPathEnvBeforeRead(t *testing.T) {
 		},
 	})
 	if err == nil {
-		t.Fatal("LoadClient() error = nil, want error")
+		t.Fatal("LoadWishAddr() error = nil, want error")
 	}
 	if !strings.Contains(err.Error(), clientConfigEnv) {
-		t.Fatalf("LoadClient() error = %v, want %q in error", err, clientConfigEnv)
+		t.Fatalf("LoadWishAddr() error = %v, want %q in error", err, clientConfigEnv)
 	}
 	if readCalled {
-		t.Fatal("LoadClient() read config file, want early rejection")
+		t.Fatal("LoadWishAddr() read config file, want early rejection")
 	}
 }
 

@@ -86,7 +86,7 @@ func (m *Manager) serveHTTP(ctx context.Context, conn *callerConn, stdin io.Read
 	}
 	if err != nil || !wishwire.ValidProfile(string(fields[0])) ||
 		len(fields[4]) != 1 || fields[4][0] > 1 || (fields[4][0] == 0 && len(fields[5]) != 0) {
-		fmt.Fprintln(stderr, "wish http: invalid request frame")
+		fmt.Fprintln(stderr, "http: invalid request frame")
 		return 2
 	}
 	req := model.HTTPProxyRequest{Method: string(fields[1]), Path: string(fields[2]), ContentType: string(fields[3])}
@@ -94,7 +94,7 @@ func (m *Manager) serveHTTP(ctx context.Context, conn *callerConn, stdin io.Read
 		req.Body = fields[5]
 	}
 	if err := model.ValidateHTTPProxyRequest(req); err != nil {
-		fmt.Fprintf(stderr, "wish http: %v\n", err)
+		fmt.Fprintf(stderr, "http: %v\n", err)
 		return 2
 	}
 	conn.owner.mu.Lock()
@@ -102,14 +102,14 @@ func (m *Manager) serveHTTP(ctx context.Context, conn *callerConn, stdin io.Read
 	conn.owner.mu.Unlock()
 	out, err := m.profiles.RequestHTTPByName(ctx, string(fields[0]), source, req)
 	if err != nil {
-		fmt.Fprintf(stderr, "wish http: %v\n", err)
+		fmt.Fprintf(stderr, "http: %v\n", err)
 		return 1
 	}
 	if _, err := stdout.Write(out.Body); err != nil {
 		return 1
 	}
 	if out.StatusCode < 200 || out.StatusCode >= 300 {
-		fmt.Fprintf(stderr, "wish http: upstream returned HTTP %d\n", out.StatusCode)
+		fmt.Fprintf(stderr, "http: upstream returned HTTP %d\n", out.StatusCode)
 		return 1
 	}
 	return 0

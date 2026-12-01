@@ -41,10 +41,10 @@ func TestWishDBCountsHiddenResultHeaders(t *testing.T) {
 		stderr string
 	}{
 		{"CALL hidden_at_limit()", 0, ""},
-		{"CALL hidden_over_limit()", 1, "wish db: database result exceeds 1024 sets\n"},
-		{"CALL hidden_after_rows()", 1, "wish db: database result exceeds 1024 sets\n"},
+		{"CALL hidden_over_limit()", 1, "db: database result exceeds 1024 sets\n"},
+		{"CALL hidden_after_rows()", 1, "db: database result exceeds 1024 sets\n"},
 	} {
-		code, out, err := j.invoke(t, nil, "-n", "wish", "db", "review", tc.sql)
+		code, out, err := j.invoke(t, nil, "-n", "db", "review", tc.sql)
 		if code != tc.code || len(out) != 0 || err != tc.stderr {
 			t.Errorf("%s: status=%d stdout=%q stderr=%q", tc.sql, code, out, err)
 		}
@@ -149,7 +149,7 @@ func TestWishDBAbortsStalledTunnelHandshake(t *testing.T) {
 	select {
 	case err := <-finished:
 		exit, ok := err.(*ssh.ExitError)
-		if !ok || exit.ExitStatus() != 1 || stderr.String() != "wish db: database operation failed\n" {
+		if !ok || exit.ExitStatus() != 1 || stderr.String() != "db: database operation failed\n" {
 			t.Fatalf("stalled handshake: status=%v stderr=%q", err, &stderr)
 		}
 	case <-time.After(19 * time.Second):

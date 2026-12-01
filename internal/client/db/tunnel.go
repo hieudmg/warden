@@ -1,7 +1,4 @@
-// Package db implements local MySQL/MariaDB execution for the warden
-// client. Credentials and SQL text are held in memory only and are never
-// written to files, command arguments, or logs. Profiles referencing an
-// SSH graph are executed through an in-process tunnel dialer.
+// Package db implements the Hub's hosted MySQL/MariaDB execution and result formatting.
 package db
 
 import (
@@ -12,36 +9,16 @@ import (
 	"sync"
 
 	golangssh "golang.org/x/crypto/ssh"
-
-	"warden/internal/client/ssh"
-	"warden/internal/model"
 )
 
 // TunnelDialer establishes SSH-tunneled connections to a database
 // host:port. Each DialContext call opens a direct-tcpip channel through the
 // target and returns it as a net.Conn, so no local listener, ephemeral file,
-// or config is needed. A borrowed dialer owns only its operation state; an
-// owned dialer also closes the graph it created.
+// or config is needed. It borrows, but does not own, the Hub SSH graph.
 type TunnelDialer struct {
-	mu         sync.Mutex
-	target     *golangssh.Client
-	dbAddr     string
-	closeGraph func() error
-}
-
-// NewTunnelDialer resolves the bundle's SSH graph and returns a dialer
-// that tunnels to dbAddr. Any failure during graph setup closes every
-// partially established connection; no partial dialer is returned.
-func NewTunnelDialer(ctx context.Context, bundle model.SSHBundle, dbAddr string) (*TunnelDialer, error) {
-	graph, err := ssh.DialGraph(ctx, bundle, ssh.DialOptions{})
-	if err != nil {
-		return nil, err
-	}
-	return &TunnelDialer{
-		target:     graph.Target(),
-		dbAddr:     dbAddr,
-		closeGraph: graph.Close,
-	}, nil
+	mu     sync.Mutex
+	target *golangssh.Client
+	dbAddr string
 }
 
 // NewBorrowedTunnelDialer returns a dialer that borrows an established SSH
@@ -75,20 +52,10 @@ func (d *TunnelDialer) DialContext(ctx context.Context, _ string, _ string) (net
 	return conn, nil
 }
 
-// Close disables subsequent DialContext calls. An owned dialer also closes
-// its SSH graph; a borrowed dialer leaves the target untouched. Close is
-// idempotent and returns the graph's close error, if any.
+// Close disables subsequent dials without closing the borrowed SSH client.
 func (d *TunnelDialer) Close() error {
 	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.target == nil {
-		return nil
-	}
-	closeGraph := d.closeGraph
 	d.target = nil
-	d.closeGraph = nil
-	if closeGraph != nil {
-		return closeGraph()
-	}
+	d.mu.Unlock()
 	return nil
 }

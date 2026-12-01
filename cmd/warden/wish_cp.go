@@ -18,9 +18,10 @@ import (
 	"warden/internal/wishwire"
 )
 
-func runWishCP(args []string, stdout, stderr io.Writer, opts config.ClientOptions) int {
-	const usage = "Usage: warden wish cp [--] <source> <destination>"
+func runCP(args []string, stdout, stderr io.Writer, opts config.ClientOptions) int {
+	const usage = "Usage: warden cp [--] <source> <destination>"
 	if len(args) == 1 && isFlagHelp(args[0]) {
+		printHelpAudience(stdout, "Copy files to or from a saved SSH profile.\nTry: warden cp ./release.tar prod:/srv/releases/\n", "Use exactly one named SSH profile; confirm both paths before copying.\n")
 		fmt.Fprintln(stdout, usage)
 		fmt.Fprint(stdout, `Copy files or directories between the caller and one named active SSH profile.
 Write the remote operand as PROFILE:PATH. Local-to-local and remote-to-remote
@@ -30,6 +31,7 @@ and native rsync on the target's PATH. The Hub needs no rsync. No fallback.
 A source directory with a trailing slash copies its contents; without one,
 its basename is used when the destination is an existing directory.
 Existing files may be overwritten. Extra destination files are not deleted.
+cp can return native rsync's exit status, such as 23 for a partial transfer.
 `)
 		return 0
 	}
@@ -44,7 +46,7 @@ Existing files may be overwritten. Extra destination files are not deleted.
 	}
 	download := isCPRemoteSyntax(args[0])
 	if download == isCPRemoteSyntax(args[1]) {
-		fmt.Fprintln(stderr, "wish cp: exactly one operand must be local and one must be PROFILE:PATH")
+		fmt.Fprintln(stderr, "cp: exactly one operand must be local and one must be PROFILE:PATH")
 		return 2
 	}
 	remoteOperand, localOperand := args[1], args[0]
@@ -54,19 +56,19 @@ Existing files may be overwritten. Extra destination files are not deleted.
 	profile, remotePath, _ := strings.Cut(remoteOperand, ":")
 	command, err := wishwire.CopyRsyncPath(profile, remotePath)
 	if err != nil {
-		fmt.Fprintln(stderr, "wish cp: invalid remote operand; expected a named profile and path (PROFILE:PATH)")
+		fmt.Fprintln(stderr, "cp: invalid remote operand; expected a named profile and path (PROFILE:PATH)")
 		return 2
 	}
 
 	rsync, err := exec.LookPath("rsync")
 	if err != nil {
-		fmt.Fprintln(stderr, "wish cp: native rsync is required on the caller's PATH")
+		fmt.Fprintln(stderr, "cp: native rsync is required on the caller's PATH")
 		return 1
 	}
 	local := wishRsyncLocalOperand(localOperand)
 	native, err := wishOpenSSHCommand(opts, true, false)
 	if err != nil {
-		fmt.Fprintf(stderr, "wish cp: %v\n", err)
+		fmt.Fprintf(stderr, "cp: %v\n", err)
 		return 1
 	}
 	selector := wishwire.RsyncTargetPath(remotePath)
@@ -101,7 +103,7 @@ Existing files may be overwritten. Extra destination files are not deleted.
 		if errors.As(err, &exited) && exited.ExitCode() > 0 {
 			return exited.ExitCode()
 		}
-		fmt.Fprintf(stderr, "wish cp: run native rsync: %v\n", err)
+		fmt.Fprintf(stderr, "cp: run native rsync: %v\n", err)
 		return 1
 	}
 	return 0
@@ -142,4 +144,22 @@ func wishRsyncLocalOperand(name string) string {
 		return filepath.ToSlash(name)
 	}
 	return "./" + filepath.ToSlash(name)
+}
+
+// isWindowsDrivePath reports whether raw starts with a Windows drive-letter
+// volume such as C:\ or C:/.
+func isWindowsDrivePath(raw string) bool {
+	return len(raw) >= 3 && raw[1] == ':' &&
+		(raw[0] >= 'A' && raw[0] <= 'Z' || raw[0] >= 'a' && raw[0] <= 'z') &&
+		(raw[2] == '\\' || raw[2] == '/')
+}
+
+// isCPRemoteSyntax identifies an operand that requires profile lookup. A
+// Windows drive path is local even on a non-Windows build, while any other
+// colon remains the remote connection/path separator.
+func isCPRemoteSyntax(raw string) bool {
+	if filepath.VolumeName(raw) != "" || isWindowsDrivePath(raw) {
+		return false
+	}
+	return strings.Contains(raw, ":")
 }

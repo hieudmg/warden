@@ -13,28 +13,24 @@ Default config path:
 - Windows: `%APPDATA%\warden\client.json`
 
 ```json
-{
-  "api_base_url": "http://127.0.0.1:8080",
-  "timeout": "30s",
-  "wish_addr": "warden.example:2222"
-}
+{"wish_addr": "warden.example:2222"}
 ```
 
-`api_base_url` accepts only `http` or `https` URLs without query strings or
-fragments. `timeout` uses Go duration syntax and must be positive.
-`wish_addr` is optional and used only by [Wish commands](cli.md#wish-ssh-commands-experimental).
-It is the Wish server's `host:port` (bracket IPv6, e.g. `[2001:db8::1]:2222`),
-not a target address or the Hub web URL.
+Use the Hub's **Wish SSH host:port** (bracket IPv6, e.g.
+`[2001:db8::1]:2222`), not a target address or the Hub web URL. There is no
+default address. Profile commands require this address; `upgrade` and help
+do not.
 
-The client file is selected by `--config`, then `WARDEN_CLIENT_CONFIG`,
-then the default path. The default file may be absent; an explicitly
-selected file must exist when read. `WARDEN_CLIENT_API_BASE_URL` and
-`WARDEN_CLIENT_TIMEOUT` override the corresponding HTTP client settings.
-For Wish, `WARDEN_WISH_ADDR`, if set, takes precedence and skips file
-loading; a blank or invalid override does not fall back to the file.
+If set, `WARDEN_WISH_ADDR` takes precedence and the file is not read. A blank
+or invalid override is an error, not a reason to fall back. Otherwise, file
+selection is `--config FILE` (before the command), `WARDEN_CLIENT_CONFIG`, then
+the default user path above. An explicitly selected file must exist when read.
+Client config contains no credentials and never reads the server database or
+master key path. For key and trust settings, see the
+[CLI guide](cli.md#connect-to-the-wish-listener).
 
-Client config contains no credentials and never reads server database or
-master-key paths.
+Old client files with retired HTTP settings are rejected with a migration
+message, not overwritten. See [CLI migration](cli-migration.md).
 
 ## Server
 
@@ -99,9 +95,9 @@ omitted/null fields preserve it on same-mode edits.
 Changing the origin deliberately changes where the server sends the saved
 credentials. Any reachable management caller is trusted to do so. HTTP is
 unencrypted; prefer HTTPS, whose certificates are verified. See
-[Security](security.md) and [CLI HTTP requests](cli.md#http-requests).
+[Security](security.md) and [CLI guide](cli.md#commands).
 
-## Wish listener settings (experimental)
+## Wish listener settings
 
 Use **Settings → Wish** in the web UI. The listener is disabled by default.
 Enroll each dedicated caller using a name and one plain OpenSSH public-key line
@@ -122,16 +118,16 @@ At first enable, Warden generates a separate, persistent Wish host key. Its
 private part is encrypted in the database; the UI displays only the public key
 and SHA256 fingerprint. For the upstream hop, provision independently verified
 target and jump keys in the Warden service account's `.ssh/known_hosts`.
-Linux `wish xssh` approvals are stored separately in the service account's
+Linux `xssh` approvals are stored separately in the service account's
 `~/.warden-wish/approved_hosts` and shared by Wish SSH commands and
-`wish db` tunnels. Manual
+`db` tunnels. Manual
 trust can veto those approvals; Wish never writes the manual file. There
 is no Wish server environment toggle or authorized-keys file. The existing
 managed-data export/import does not transfer Wish settings, keys, or host
 identity.
 
 Only one server process can manage or serve Wish for a database. Other
-processes retain legacy HTTP service but return a Wish settings error; restart
+processes retain web management but return a Wish settings error; restart
 a secondary after the owner exits to acquire authority. The database must
 use a stable local SQLite path and the same WAL/SHM sidecars (do not hard-link
 it, replace it while open, or use file aliases that change the sidecar paths).
@@ -140,7 +136,7 @@ database directory. Do not link, replace, or remove it while a server is
 running, and do not use that directory as a database location. The OS releases
 the lock when the owner exits; Warden leaves the sidecar in place.
 An invalid saved host identity disables Wish management and serving without
-preventing legacy HTTP startup or generating a replacement identity.
+preventing web management startup or generating a replacement identity.
 
 ## Installer layout
 
@@ -155,15 +151,14 @@ Server installer defaults:
 └── warden-server.service
 ```
 
-It preserves `warden.db` and `master.key` when rerun. The Linux client
-installer rewrites its config with the selected API endpoint and existing
-timeout. If rerunning it, back up and restore any `wish_addr` you added to
-that file.
-
-Warden accepts a `client.json` containing only `wish_addr`, but the Windows
-client installer cannot add a missing `api_base_url` to an existing config.
-Add `api_base_url` with your Warden API URL before rerunning the installer.
-The installer updates that field and preserves the other fields.
+It preserves `warden.db` and `master.key` when rerun. Both client installers ask
+for the Wish SSH address only when creating a new config. They never rewrite an
+existing file. To change the address, edit `wish_addr` explicitly or set
+`WARDEN_WISH_ADDR` for the client. Before downloading, the Linux installer uses
+Python 3 (`python3` on PATH) to check an existing file. It rejects invalid JSON,
+retired fields, extra or duplicate fields, and a missing or invalid `wish_addr`.
+Fix or migrate the file manually before rerunning the installer. Fresh Linux
+installs and `warden upgrade` do not require Python.
 
 ## Master key
 

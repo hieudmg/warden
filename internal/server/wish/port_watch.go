@@ -51,27 +51,27 @@ func (m *Manager) servePortWatch(ctx context.Context, conn *callerConn, stdin io
 	case m.portWatchSlots <- struct{}{}:
 		defer func() { <-m.portWatchSlots }()
 	default:
-		fmt.Fprintln(stderr, "wish port-watch: too many active watches")
+		fmt.Fprintln(stderr, "port-watch: too many active watches")
 		return 1
 	}
 	fields, err := readDataFrame(ctx, conn, stdin, wishwire.MaxProfileName, wishwire.MaxPortWatchRanges, 1)
 	if err != nil || !wishwire.ValidProfile(string(fields[0])) || len(fields[2]) != 1 || fields[2][0] > 1 {
-		fmt.Fprintln(stderr, "wish port-watch: invalid profile or port ranges")
+		fmt.Fprintln(stderr, "port-watch: invalid profile or port ranges")
 		return 2
 	}
 	ranges, err := portwatch.ParsePortRanges(string(fields[1]))
 	if err != nil {
-		fmt.Fprintln(stderr, "wish port-watch: invalid port ranges")
+		fmt.Fprintln(stderr, "port-watch: invalid port ranges")
 		return 2
 	}
 	bundle, err := m.activeBundle(ctx, string(fields[0]))
 	if err != nil {
-		reportBundleError(stderr, "wish port-watch", err)
+		reportBundleError(stderr, "port-watch", err)
 		return 1
 	}
 	graph, err := dialStrictGraph(ctx, bundle)
 	if err != nil {
-		fmt.Fprintln(stderr, "wish port-watch: could not connect to target (check routing, credentials and host trust)")
+		fmt.Fprintln(stderr, "port-watch: could not connect to target (check routing, credentials and host trust)")
 		return 1
 	}
 	defer graph.Close()
@@ -117,7 +117,7 @@ func (w *wishPortWatch) poll(ranges portwatch.PortRanges, stdout, stderr io.Writ
 		ports, err := scan()
 		if err != nil {
 			if w.ctx.Err() == nil {
-				fmt.Fprintln(stderr, "wish port-watch: could not inspect target TCP listeners (Linux ss is required)")
+				fmt.Fprintln(stderr, "port-watch: could not inspect target TCP listeners (Linux ss is required)")
 			}
 			return 1
 		}
@@ -138,7 +138,7 @@ func (w *wishPortWatch) poll(ranges portwatch.PortRanges, stdout, stderr io.Writ
 			continue
 		}
 		if err != nil {
-			fmt.Fprintf(stderr, "wish port-watch: %v\n", err)
+			fmt.Fprintf(stderr, "port-watch: %v\n", err)
 			return 1
 		}
 		if err := wishwire.WritePortWatchSnapshot(stdout, ports); err != nil {

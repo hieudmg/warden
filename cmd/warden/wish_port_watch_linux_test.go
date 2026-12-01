@@ -25,7 +25,7 @@ func TestWishPortWatchNativeTTYReportsSanitizedProcessesAndQuits(t *testing.T) {
 	})
 	ctx, cancel := context.WithTimeout(j.ctx, 15*time.Second)
 	defer cancel()
-	cmd := newWishProcess(ctx, j.bin, append(j.env, "TERM=xterm"), "wish", "port-watch", "watched", port)
+	cmd := newWishProcess(ctx, j.bin, append(j.env, "TERM=xterm"), "port-watch", "watched", port)
 	tty := startWishNativePTY(t, cmd)
 	tty.await(t, "Host process name")
 	tty.await(t, "http://"+addr+"/")
