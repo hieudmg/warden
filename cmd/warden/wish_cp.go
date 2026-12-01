@@ -25,8 +25,8 @@ func runWishCP(args []string, stdout, stderr io.Writer, opts config.ClientOption
 		fmt.Fprint(stdout, `Copy files or directories between the caller and one named active SSH profile.
 Write the remote operand as PROFILE:PATH. Local-to-local and remote-to-remote
 are not supported. Use -- before operands that start with a dash.
-Requires native OpenSSH and native rsync on the caller, and native rsync on
-the target's PATH. No rsync installation is needed on the Hub. No fallback.
+Requires native OpenSSH and native rsync with --no-s support on the caller,
+and native rsync on the target's PATH. The Hub needs no rsync. No fallback.
 A source directory with a trailing slash copies its contents; without one,
 its basename is used when the destination is an existing directory.
 Existing files may be overwritten. Extra destination files are not deleted.
@@ -69,11 +69,16 @@ Existing files may be overwritten. Extra destination files are not deleted.
 		fmt.Fprintf(stderr, "wish cp: %v\n", err)
 		return 1
 	}
-	host := native.host
-	if strings.Contains(host, ":") {
-		host = "[" + host + "]"
+	selector := wishwire.RsyncTargetPath(remotePath)
+	if download {
+		// Rsync uses this duplicate path for receiver-side file-list checks.
+		// The separately encoded path remains literal for the Wish target.
+		selector = wishRsyncDownloadSelector.Replace(selector)
 	}
-	remote := host + ":" + wishwire.RsyncTargetPath(remotePath)
+	// Bracket every host so a host named "rsync" and a path beginning "//"
+	// cannot be read as an rsync daemon URL. Rsync strips the brackets
+	// before passing the same host to OpenSSH.
+	remote := "[" + native.host + "]:" + selector
 	source, dest := local, remote
 	if download {
 		source, dest = remote, local
@@ -81,7 +86,7 @@ Existing files may be overwritten. Extra destination files are not deleted.
 	rsh := wishRsyncShellArgs(append([]string{native.path}, native.args...))
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, rsync, "-rp", "--ignore-times", "--timeout="+wishwire.CopyRsyncTimeout,
+	cmd := exec.CommandContext(ctx, rsync, "-rp", "--ignore-times", "--no-s", "--timeout="+wishwire.CopyRsyncTimeout,
 		"--rsh="+rsh, "--rsync-path="+command, "--", source, dest)
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	cmd.Env = wishRsyncEnvironment(cmd.Environ())
@@ -101,6 +106,11 @@ Existing files may be overwritten. Extra destination files are not deleted.
 	}
 	return 0
 }
+
+// Rsync's non-secluded receiver unescapes a backslash before these
+// metacharacters. Leave existing backslashes alone; doubling a backslash
+// before an ordinary character would change the requested name.
+var wishRsyncDownloadSelector = strings.NewReplacer("*", `\*`, "?", `\?`, "[", `\[`, "]", `\]`)
 
 // rsync parses --rsh into argv itself; no shell interprets this string.
 // Inside its single-quoted words an embedded quote is doubled.

@@ -55,6 +55,33 @@ func TestWishCPNativeFileLoopback(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(target.root, "INJECTED")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("literal path was evaluated by the shell: %v", err)
 	}
+
+	// Actual OpenSSH alias and listener pin for the host spelling that
+	// would start an rsync daemon request without rsync host brackets.
+	_, port, err := net.SplitHostPort(journey.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := net.JoinHostPort("rsync", port)
+	pins := wishTestFile(t, local, "alias-pins", []byte(knownhosts.Line([]string{addr}, journey.host)+"\n"))
+	aliasSSH := wishNativeSSHPath(t, requireWishNativeSSH(t), "Host rsync\n HostName 127.0.0.1\n IdentityFile none\n CertificateFile none\n IdentityAgent none\n")
+	journey.env = append(journey.env, "WARDEN_WISH_ADDR="+addr, "WARDEN_WISH_CLIENT_KNOWN_HOSTS="+pins, "PATH="+aliasSSH)
+	if err := os.Symlink(rsync, filepath.Join(aliasSSH, "rsync")); err != nil {
+		t.Fatal(err)
+	}
+	aliasPath := filepath.Join(target.root, `report\[12].txt`)
+	remote := "fixture-ssh:/" + filepath.ToSlash(aliasPath) // Preserve leading "//".
+	code, _, stderr := journey.invoke(t, nil, "wish", "cp", source, remote)
+	if code != 0 || stderr != "" {
+		t.Fatalf("alias upload: status=%d stderr=%q", code, stderr)
+	}
+	readWishCPFile(t, aliasPath, payload)
+	aliasDest := filepath.Join(local, "alias-download")
+	code, _, stderr = journey.invoke(t, nil, "wish", "cp", remote, aliasDest)
+	if code != 0 || stderr != "" {
+		t.Fatalf("alias download: status=%d stderr=%q", code, stderr)
+	}
+	readWishCPFile(t, aliasDest, payload)
 }
 
 func TestWishCPNativeRecursiveAndOverwrite(t *testing.T) {
@@ -89,7 +116,8 @@ func TestWishCPNativeRecursiveAndOverwrite(t *testing.T) {
 	}
 	body := []byte("tree")
 	writeWishCPFile(t, filepath.Join(tree, "nested", "file"), body)
-	for _, parent := range []string{"named", "contents"} {
+	const remoteDir = "contents[1]?"
+	for _, parent := range []string{"named", remoteDir} {
 		if err := os.Mkdir(filepath.Join(target.root, parent), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -102,9 +130,9 @@ func TestWishCPNativeRecursiveAndOverwrite(t *testing.T) {
 		}
 	}
 	cp(tree, "fixture:named/")
-	cp(tree+"/", "fixture:contents/")
+	cp(tree+"/", "fixture:"+remoteDir+"/")
 	readWishCPFile(t, filepath.Join(target.root, "named", "caller tree", "nested", "file"), body)
-	readWishCPFile(t, filepath.Join(target.root, "contents", "nested", "file"), body)
+	readWishCPFile(t, filepath.Join(target.root, remoteDir, "nested", "file"), body)
 
 	named, contents := filepath.Join(local, "named"), filepath.Join(local, "contents")
 	for _, dir := range []string{named, contents} {
@@ -112,9 +140,9 @@ func TestWishCPNativeRecursiveAndOverwrite(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	cp("fixture:contents", named+"/")
-	cp("fixture:contents/", contents+"/")
-	readWishCPFile(t, filepath.Join(named, "contents", "nested", "file"), body)
+	cp("fixture:"+remoteDir, named+"/")
+	cp("fixture:"+remoteDir+"/", contents+"/")
+	readWishCPFile(t, filepath.Join(named, remoteDir, "nested", "file"), body)
 	readWishCPFile(t, filepath.Join(contents, "nested", "file"), body)
 	if info, err := os.Stat(filepath.Join(contents, "nested", "empty")); err != nil || !info.IsDir() {
 		t.Fatalf("empty directory was not copied: %v", err)
@@ -122,11 +150,11 @@ func TestWishCPNativeRecursiveAndOverwrite(t *testing.T) {
 
 	// Overwrite an equal-size file whose timestamp also matches, without
 	// deleting unrelated destination entries.
-	unrelated := filepath.Join(target.root, "contents", "extra")
+	unrelated := filepath.Join(target.root, remoteDir, "extra")
 	writeWishCPFile(t, unrelated, []byte("leave me"))
 	newBody := []byte("next")
 	srcFile := filepath.Join(tree, "nested", "file")
-	targetFile := filepath.Join(target.root, "contents", "nested", "file")
+	targetFile := filepath.Join(target.root, remoteDir, "nested", "file")
 	writeWishCPFile(t, srcFile, newBody)
 	sameTime := time.Unix(1_700_000_000, 0)
 	for _, path := range []string{srcFile, targetFile} {
@@ -134,10 +162,10 @@ func TestWishCPNativeRecursiveAndOverwrite(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	cp(tree+"/", "fixture:contents/")
+	cp(tree+"/", "fixture:"+remoteDir+"/")
 	readWishCPFile(t, targetFile, newBody)
 	readWishCPFile(t, unrelated, []byte("leave me"))
-	cp("fixture:contents/nested/file", filepath.Join(contents, "nested", "file"))
+	cp("fixture:"+remoteDir+"/nested/file", filepath.Join(contents, "nested", "file"))
 	readWishCPFile(t, filepath.Join(contents, "nested", "file"), newBody)
 }
 

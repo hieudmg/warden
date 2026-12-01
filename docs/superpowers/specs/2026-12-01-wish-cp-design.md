@@ -15,13 +15,18 @@ remote-to-remote mode. Legacy `warden cp` and port-watch do not change.
 - The caller invokes rsync with fixed recursion, permission, overwrite and
   inactivity options. It rejects invalid directions/operands and checks for
   rsync before connecting. It strips ambient rsync variables and supplies
-  the existing strict Wish OpenSSH invocation as rsync's remote shell. There
-  is no caller shell, daemon endpoint, management API, or target credential
-  on the caller side.
-- An encoded profile and remote path in the versioned exec request are
-  separate from the shell-escaped path rsync emits for its own receiver
-  filename checks. Wish validates the server role, fixed options, and bounded
-  rsync compatibility flags. It ignores that duplicate textual path and
+  the existing strict Wish OpenSSH invocation as rsync's remote shell.
+  Rsync gets a bracketed SSH host even for IPv4 and DNS names, so a host
+  named `rsync` followed by a path beginning `//` is not a daemon URL.
+  The caller requires rsync with `--no-s` and receiver filename checking.
+  There is no caller shell, daemon endpoint, management API, or target
+  credential on the caller side.
+- The versioned exec request frames the literal profile and remote path.
+  The separate caller-side rsync download selector escapes wildcards so
+  receiver filename checking matches a literal name. This does not change
+  the framed path for the target. Wish validates the server role, fixed
+  options, and bounded rsync compatibility flags. It ignores that duplicate
+  textual path and
   reconstructs one target exec with the validated direction/options and one
   POSIX shell-quoted literal path. It never accepts arbitrary rsync flags,
   commands, or protocol-supplied server arguments (`--secluded-args`).

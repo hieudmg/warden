@@ -232,8 +232,10 @@ indistinguishable from a remote exit of 255. See
 
 `warden wish cp` needs Warden 0.38.0 or later on the caller and Hub. It also
 needs native OpenSSH on the caller and security-patched native `rsync` on
-both the caller's and the target's PATH. The target needs a POSIX-compatible
-login shell to start rsync noninteractively; the Hub needs neither rsync nor a
+both the caller's and the target's PATH. The caller's rsync must support
+`--no-s` (explicitly disabling secluded arguments) and receiver-side checks
+that reject unrequested filenames. The target needs a POSIX-compatible login
+shell to start rsync noninteractively; the Hub needs neither rsync nor a
 shell. Configure Wish and pin its listener key and the target/jump keys
 before copying. Every enrolled key can copy through any active SSH profile
 as allowed by the stored account's permissions.
@@ -243,9 +245,9 @@ Exactly one operand is local to the caller and the other is an exact active
 drive or volume path. Use path spellings supported by your native rsync
 build, including its drive/mount syntax on Windows. Quote paths containing
 spaces or shell metacharacters; Wish passes the remote path literally (no
-target shell glob or tilde expansion). Use `--` before operands starting
-with a dash. There is no remote-to-remote
-mode, no option passthrough, no backend selector and no fallback. Missing
+target shell glob or tilde expansion), and rsync checks downloads against
+the literal requested name, not a wildcard pattern. Use `--` before operands
+starting with a dash. There is no remote-to-remote mode, no option passthrough, no backend selector and no fallback. Missing
 caller rsync is detected before opening SSH; a target missing rsync is
 reported on stderr without attempting another transfer method.
 
