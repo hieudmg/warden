@@ -641,6 +641,7 @@ func TestConfigSearchRejectsMalformedHostDisplay(t *testing.T) {
 		for _, host := range []string{
 			"db.internal.example:3306:3306", "db.internal.example:notaport", "db.internal.example:65536",
 			"db.internal.example:+3306", "db.internal.example:0", "db.internal.example:", ":3306", "[db.internal.example]:3306",
+			"api_v2:65536", "api_v2:8080:8080",
 			"[fe80::1%lan0]:bogus", "fe80::1%lan0:bogus", "user@internal.example", "db..internal.example", "/private/path",
 		} {
 			t.Run(fmt.Sprintf("%d/%s", mode, host), func(t *testing.T) {
@@ -683,6 +684,8 @@ func TestConfigSearchMasksDisplayOnly(t *testing.T) {
 			{"db.hidden.example", "https://api.hidden.example:8443", "db.*", "https://api.*:8443"},
 			{"123.456.7.89", "http://123.456.7.89:8080", "123.*", "http://123.*:8080"},
 			{"localhost", "http://localhost:8080", "localhost", "http://localhost:8080"},
+			{"api_v2:8080", "http://api_v2:8080", "api_v2:8080", "http://api_v2:8080"},
+			{"api_v2.hidden.example:8080", "http://api_v2.hidden.example:8080", "api_v2.*:8080", "http://api_v2.*:8080"},
 			{"db.example.com:3306", "https://api.example.com", "db.*:3306", "https://api.*"},
 			{"[2001:db8::1]:22", "http://[2001:db8::1]", "[2001:db8::1]:22", "http://[2001:db8::1]"},
 			{"2001:db8::1", "https://[2001:db8::1]:8443", "2001:db8::1", "https://[2001:db8::1]:8443"},
