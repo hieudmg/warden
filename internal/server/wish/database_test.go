@@ -82,7 +82,7 @@ func TestServeDataReusesSlotAfterDBFailure(t *testing.T) {
 	}
 	for i := 0; i <= maxWishDataOperations; i++ {
 		status, ch := invoke(fmt.Sprintf("UPDATE fixture SET value = %d", i))
-		if status != 1 || ch.stderr.String() != "wish db: database operation failed\n" {
+		if status != 1 || ch.stderr.String() != "db: database operation failed\n" {
 			t.Fatalf("fault status=%d, stderr=%q", status, &ch.stderr)
 		}
 		if ch.stdout.Len() == 0 {

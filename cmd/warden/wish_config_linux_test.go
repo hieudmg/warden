@@ -3,8 +3,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -43,7 +41,7 @@ func TestWishClientConfigCLI(t *testing.T) {
 		t.Helper()
 		cmd := newWishProcess(ctx, client, append(env, settings...), args...)
 		var out string
-		if strings.Contains(strings.Join(args, " "), "wish xssh") {
+		if strings.Contains(strings.Join(args, " "), "xssh") {
 			pty := startWishNativePTY(t, cmd)
 			pty.wait(t, wantCode)
 			out = strings.ReplaceAll(pty.output(), "\r\n", "\n")
@@ -71,7 +69,7 @@ func TestWishClientConfigCLI(t *testing.T) {
 			}
 		}
 	}
-	strict := []string{"wish", "ssh", "profile", "true"}
+	strict := []string{"ssh", "profile", "true"}
 	flag := func(path string) []string { return append([]string{"--config", path}, strict...) }
 	file := func(name, json string) string { return wishTestFile(t, dir, name, []byte(json)) }
 
@@ -88,14 +86,19 @@ func TestWishClientConfigCLI(t *testing.T) {
 		capture(t, []string{"WARDEN_CLIENT_CONFIG=" + envPath}, strict, 0, argv("env.example", "2200", "[env.example]:2200")...)
 	})
 	t.Run("xssh explicit file with IPv6 takes precedence over config path env", func(t *testing.T) {
-		args := []string{"--config", flagPath, "wish", "xssh", "profile"}
+		args := []string{"--config", flagPath, "xssh", "profile"}
 		capture(t, []string{"WARDEN_CLIENT_CONFIG=" + envPath}, args, 0,
 			append(argv("2001:db8::1", "2223", "[2001:db8::1]:2223"), "ssh argv:\n-tt\n")...)
 	})
 	t.Run("endpoint environment overrides file for both commands", func(t *testing.T) {
-		for _, args := range [][]string{flag(flagPath), {"--config", flagPath, "wish", "xssh"}} {
+		for _, args := range [][]string{flag(flagPath), {"--config", flagPath, "xssh"}} {
 			capture(t, []string{"WARDEN_WISH_ADDR=override.example:22"}, args, 0, argv("override.example", "22", "override.example")...)
 		}
+	})
+	t.Run("legacy config requires explicit migration rather than a guess", func(t *testing.T) {
+		path := file("legacy.json", `{"api_base_url":"https://unused.invalid","wish_addr":"hub.example:2222","timeout":"30s"}`)
+		capture(t, nil, flag(path), 1, "remove api_base_url and timeout", "not the web URL")
+		capture(t, []string{"WARDEN_WISH_ADDR=override.example:2222"}, flag(path), 0, argv("override.example", "2222", "[override.example]:2222")...)
 	})
 	t.Run("invalid endpoint environment does not fall back", func(t *testing.T) {
 		for _, addr := range []string{"", "https://warden.example:2222"} {
@@ -126,23 +129,8 @@ func TestWishClientConfigCLI(t *testing.T) {
 	})
 	t.Run("help is offline", func(t *testing.T) {
 		for _, subcommand := range []string{"ssh", "xssh"} {
-			capture(t, []string{"WARDEN_WISH_ADDR=bad"}, []string{"--config", "/missing.json", "wish", subcommand, "--help"},
+			capture(t, []string{"WARDEN_WISH_ADDR=bad"}, []string{"--config", "/missing.json", subcommand, "--help"},
 				0, `{"wish_addr": "warden.example:2222"}`, "WARDEN_WISH_ADDR overrides wish_addr", "WARDEN_CLIENT_CONFIG")
-		}
-	})
-	t.Run("other client commands accept config with or without Wish", func(t *testing.T) {
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case "/api/v1/ssh-connections", "/api/v1/db-connections", "/api/v1/http-connections":
-				fmt.Fprint(w, `[]`)
-			default:
-				http.NotFound(w, r)
-			}
-		}))
-		defer server.Close()
-		for _, wishField := range []string{"", `,"wish_addr":"hub:2222"`} {
-			path := file("api.json", fmt.Sprintf(`{"api_base_url":%q%s}`, server.URL, wishField))
-			capture(t, []string{"WARDEN_WISH_ADDR=irrelevant"}, []string{"--config", path, "config", "search", "profile"}, 0, "No matching connections.")
 		}
 	})
 }

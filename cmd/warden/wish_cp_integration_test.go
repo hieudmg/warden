@@ -38,13 +38,13 @@ func TestWishCPNativeFileLoopback(t *testing.T) {
 	payload := bytes.Repeat([]byte{0, 255, 'x', '\n'}, 32<<10)
 	writeWishCPFile(t, source, payload)
 	const targetPath = "-space ' double \" $x ; touch INJECTED ; * ? [ ]"
-	status, _, stderr := journey.invoke(t, nil, "wish", "cp", "--", source, "fixture-ssh:"+targetPath)
+	status, _, stderr := journey.invoke(t, nil, "cp", "--", source, "fixture-ssh:"+targetPath)
 	if status != 0 || stderr != "" {
 		t.Fatalf("upload status=%d stderr=%q", status, stderr)
 	}
 	readWishCPFile(t, filepath.Join(target.root, targetPath), payload)
 	dest := filepath.Join(local, "downloaded")
-	status, _, stderr = journey.invoke(t, nil, "wish", "cp", "fixture-ssh:"+targetPath, dest)
+	status, _, stderr = journey.invoke(t, nil, "cp", "fixture-ssh:"+targetPath, dest)
 	if status != 0 || stderr != "" {
 		t.Fatalf("download status=%d stderr=%q", status, stderr)
 	}
@@ -71,13 +71,13 @@ func TestWishCPNativeFileLoopback(t *testing.T) {
 	}
 	aliasPath := filepath.Join(target.root, `report\[12].txt`)
 	remote := "fixture-ssh:/" + filepath.ToSlash(aliasPath) // Preserve leading "//".
-	code, _, stderr := journey.invoke(t, nil, "wish", "cp", source, remote)
+	code, _, stderr := journey.invoke(t, nil, "cp", source, remote)
 	if code != 0 || stderr != "" {
 		t.Fatalf("alias upload: status=%d stderr=%q", code, stderr)
 	}
 	readWishCPFile(t, aliasPath, payload)
 	aliasDest := filepath.Join(local, "alias-download")
-	code, _, stderr = journey.invoke(t, nil, "wish", "cp", remote, aliasDest)
+	code, _, stderr = journey.invoke(t, nil, "cp", remote, aliasDest)
 	if code != 0 || stderr != "" {
 		t.Fatalf("alias download: status=%d stderr=%q", code, stderr)
 	}
@@ -124,7 +124,7 @@ func TestWishCPNativeRecursiveAndOverwrite(t *testing.T) {
 	}
 	cp := func(src, dst string) {
 		t.Helper()
-		code, _, stderr := journey.invoke(t, nil, "wish", "cp", src, dst)
+		code, _, stderr := journey.invoke(t, nil, "cp", src, dst)
 		if code != 0 || stderr != "" {
 			t.Fatalf("copy %q to %q: status=%d stderr=%q", src, dst, code, stderr)
 		}
@@ -175,17 +175,17 @@ func TestWishCPRejectsBeforeConnecting(t *testing.T) {
 		{"--backend=rsync", "local", "named:path"}, {"--delete", "named:path"}, {"", "named:path"},
 	} {
 		var out, stderr bytes.Buffer
-		code := run(append([]string{"wish", "cp"}, args...), &out, &stderr, func(string) (string, bool) {
+		code := run(append([]string{"cp"}, args...), &out, &stderr, func(string) (string, bool) {
 			t.Error("invalid copy must not read configuration")
 			return "", false
 		})
-		if code != 2 || out.Len() != 0 || !strings.Contains(stderr.String(), "wish cp") {
+		if code != 2 || out.Len() != 0 || !strings.Contains(stderr.String(), "cp") {
 			t.Errorf("%q: status=%d, stdout=%q, stderr=%q", args, code, &out, &stderr)
 		}
 	}
 	t.Setenv("PATH", t.TempDir())
 	var out, stderr bytes.Buffer
-	code := run([]string{"wish", "cp", "fixture:source", filepath.Join(t.TempDir(), "new")}, &out, &stderr,
+	code := run([]string{"cp", "fixture:source", filepath.Join(t.TempDir(), "new")}, &out, &stderr,
 		func(string) (string, bool) {
 			t.Error("missing caller rsync must be detected before SSH config is read")
 			return "", false
@@ -217,7 +217,7 @@ func TestWishCPNativeBoundariesAndExit(t *testing.T) {
 	installWishCPRsync(t, journey, rsync)
 	source := filepath.Join(t.TempDir(), "source")
 	writeWishCPFile(t, source, []byte("loopback"))
-	code, _, stderr := journey.invoke(t, nil, "wish", "cp", source, "no-rsync:dest")
+	code, _, stderr := journey.invoke(t, nil, "cp", source, "no-rsync:dest")
 	if code == 0 || !strings.Contains(stderr, "rsync is required on the target's PATH") || missing.execs.Load() != 1 {
 		t.Fatalf("missing target rsync: status=%d stderr=%q execs=%d", code, stderr, missing.execs.Load())
 	}
@@ -227,7 +227,7 @@ func TestWishCPNativeBoundariesAndExit(t *testing.T) {
 	for _, tc := range []struct{ profile, want string }{
 		{"unpinned", "host trust"}, {"archived", "connection not found"}, {"healt", "connection not found"},
 	} {
-		code, _, stderr := journey.invoke(t, nil, "wish", "cp", source, tc.profile+":dest")
+		code, _, stderr := journey.invoke(t, nil, "cp", source, tc.profile+":dest")
 		if code == 0 || !strings.Contains(stderr, tc.want) {
 			t.Fatalf("%s: status=%d stderr=%q", tc.profile, code, stderr)
 		}
@@ -236,7 +236,7 @@ func TestWishCPNativeBoundariesAndExit(t *testing.T) {
 	untrusted := journey
 	untrusted.env = append(append([]string{}, journey.env...),
 		"WARDEN_WISH_CLIENT_KNOWN_HOSTS="+wishTestFile(t, t.TempDir(), "empty-pins", nil))
-	code, _, stderr = untrusted.invoke(t, nil, "wish", "cp", source, "healthy:dest")
+	code, _, stderr = untrusted.invoke(t, nil, "cp", source, "healthy:dest")
 	if code == 0 || !strings.Contains(stderr, "Host key verification failed") {
 		t.Fatalf("unknown Wish listener key: status=%d stderr=%q", code, stderr)
 	}
@@ -279,14 +279,14 @@ func TestWishCPNativeBoundariesAndExit(t *testing.T) {
 		err = session.Run(prefix + suffix)
 		var exited *ssh.ExitError
 		if !errors.As(err, &exited) || exited.ExitStatus() != 2 || out.Len() != 0 ||
-			stderr.String() != "wish cp: invalid native rsync request\n" {
+			stderr.String() != "cp: invalid native rsync request\n" {
 			t.Errorf("invalid exec %q: status=%v stdout=%q stderr=%q", suffix, err, &out, &stderr)
 		}
 	}
 	if unpinned.execs.Load() != 0 || healthy.execs.Load() != 0 {
 		t.Fatal("denied requests reached target exec")
 	}
-	code, _, stderr = journey.invoke(t, nil, "wish", "cp", "healthy:missing-source", source)
+	code, _, stderr = journey.invoke(t, nil, "cp", "healthy:missing-source", source)
 	if code != 23 || !strings.Contains(stderr, "missing-source") || healthy.execs.Load() != 1 {
 		t.Fatalf("native transfer failure: status=%d stderr=%q execs=%d", code, stderr, healthy.execs.Load())
 	}
@@ -330,7 +330,7 @@ func TestWishCPInterruptAndKeyRevocationCloseTarget(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(journey.ctx, 7*time.Second)
 			defer cancel()
-			cmd := newWishProcess(ctx, journey.bin, journey.env, "wish", "cp", source, "slow:dest")
+			cmd := newWishProcess(ctx, journey.bin, journey.env, "cp", source, "slow:dest")
 			var stderr bytes.Buffer
 			cmd.Stderr = &stderr
 			cmd.WaitDelay = time.Second

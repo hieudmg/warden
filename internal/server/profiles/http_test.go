@@ -4,9 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -15,56 +15,9 @@ import (
 	"time"
 
 	"warden/internal/model"
-	"warden/internal/server"
+	"warden/internal/server/audit"
+	"warden/internal/server/profiles"
 )
-
-type httpDeadlineWriter struct {
-	*httptest.ResponseRecorder
-	flushed, resetBeforeFlush   bool
-	flushFailure                bool
-	readDeadline, writeDeadline time.Time
-}
-
-func (w *httpDeadlineWriter) SetReadDeadline(t time.Time) error {
-	if t.IsZero() && !w.flushed {
-		w.resetBeforeFlush = true
-	}
-	w.readDeadline = t
-	return nil
-}
-func (w *httpDeadlineWriter) SetWriteDeadline(t time.Time) error {
-	if t.IsZero() && !w.flushed {
-		w.resetBeforeFlush = true
-	}
-	w.writeDeadline = t
-	return nil
-}
-func (w *httpDeadlineWriter) FlushError() error {
-	w.flushed = true
-	if w.flushFailure {
-		return errors.New("fixture flush failure")
-	}
-	return nil
-}
-
-func TestHTTPProxyFlushesBeforeResettingDeadlines(t *testing.T) {
-	h, _, _ := newTestAPI(t)
-	for _, fail := range []bool{false, true} {
-		w := &httpDeadlineWriter{ResponseRecorder: httptest.NewRecorder(), flushFailure: fail}
-		req := httptest.NewRequest("POST", "/api/v1/http-connections/1/request", strings.NewReader(`{}`))
-		server.New("", h).Handler().ServeHTTP(w, req)
-		if !w.flushed || w.resetBeforeFlush {
-			t.Fatalf("deadline reset before bounded response flush: flushed=%v early=%v", w.flushed, w.resetBeforeFlush)
-		}
-		if fail {
-			if w.readDeadline.IsZero() || w.writeDeadline.IsZero() {
-				t.Fatal("failed delivery cleared connection deadlines")
-			}
-		} else if !w.readDeadline.IsZero() || !w.writeDeadline.IsZero() {
-			t.Fatal("successful delivery left connection deadlines")
-		}
-	}
-}
 
 func TestHTTPTransferAndGroupAPI(t *testing.T) {
 	h, s, path := newTestAPI(t)
@@ -122,7 +75,7 @@ func TestHTTPTransferAndGroupAPI(t *testing.T) {
 	}
 }
 
-func TestHTTPProxyOperationTimeoutAndConnectionIsolation(t *testing.T) {
+func TestHTTPExecutorTimeoutAndConnectionIsolation(t *testing.T) {
 	t.Run("operation timeout during response body", func(t *testing.T) {
 		started := make(chan struct{})
 		stopped := make(chan struct{})
@@ -134,15 +87,18 @@ func TestHTTPProxyOperationTimeoutAndConnectionIsolation(t *testing.T) {
 			close(stopped)
 		}))
 		defer upstream.Close()
-		h, s, _ := newTestAPI(t)
+		_, s, _ := newTestAPI(t)
+		h := profiles.New(s, audit.New(s))
 		p, err := s.CreateHTTP(context.Background(), model.HTTPProfile{Name: "timeout", Origin: upstream.URL, AuthType: "bearer", Credential: []byte("saved")})
 		if err != nil {
 			t.Fatal(err)
 		}
+		ctx, cancel := context.WithTimeout(context.Background(), model.HTTPOperationTimeout)
+		defer cancel()
 		begin := time.Now()
-		r := doRequest(t, h, "POST", fmt.Sprintf("/api/v1/http-connections/%d/request", p.ID), `{"method":"GET","path":"/"}`)
-		if r.Code != 504 || time.Since(begin) > model.HTTPOperationTimeout+2*time.Second {
-			t.Fatalf("timeout=%d elapsed=%v %s", r.Code, time.Since(begin), r.Body.String())
+		_, err = h.RequestHTTPByName(ctx, p.Name, "fixture", model.HTTPProxyRequest{Method: "GET", Path: "/"})
+		if err == nil || err.Error() != "upstream request canceled or timed out" || time.Since(begin) > model.HTTPOperationTimeout+2*time.Second {
+			t.Fatalf("timeout=%v elapsed=%v", err, time.Since(begin))
 		}
 		select {
 		case <-started:
@@ -166,58 +122,20 @@ func TestHTTPProxyOperationTimeoutAndConnectionIsolation(t *testing.T) {
 			fmt.Fprint(w, "ok")
 		}))
 		defer upstream.Close()
-		h, s, _ := newTestAPI(t)
+		_, s, _ := newTestAPI(t)
+		h := profiles.New(s, audit.New(s))
 		p, err := s.CreateHTTP(context.Background(), model.HTTPProfile{Name: "isolation", Origin: upstream.URL, AuthType: "bearer", Credential: []byte("saved")})
 		if err != nil {
 			t.Fatal(err)
 		}
 		for i := 0; i < 2; i++ {
-			r := doRequest(t, h, "POST", fmt.Sprintf("/api/v1/http-connections/%d/request", p.ID), `{"method":"GET","path":"/"}`)
-			if r.Code != 200 {
-				t.Fatal(r.Code, r.Body.String())
+			out, err := h.RequestHTTPByName(context.Background(), p.Name, "fixture", model.HTTPProxyRequest{Method: "GET", Path: "/"})
+			if err != nil || out.StatusCode != 200 || string(out.Body) != "ok" {
+				t.Fatal(out, err)
 			}
 		}
 		if len(addresses) != 2 || addresses[0] == addresses[1] {
 			t.Fatalf("connection reused: %v", addresses)
-		}
-	})
-	t.Run("wire cancellation", func(t *testing.T) {
-		started, stopped := make(chan struct{}), make(chan struct{})
-		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { close(started); <-r.Context().Done(); close(stopped) }))
-		defer upstream.Close()
-		h, s, _ := newTestAPI(t)
-		p, err := s.CreateHTTP(context.Background(), model.HTTPProfile{Name: "cancel", Origin: upstream.URL, AuthType: "bearer", Credential: []byte("saved")})
-		if err != nil {
-			t.Fatal(err)
-		}
-		srv := httptest.NewServer(server.New("", h).Handler())
-		defer srv.Close()
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		req, _ := http.NewRequestWithContext(ctx, "POST", fmt.Sprintf("%s/api/v1/http-connections/%d/request", srv.URL, p.ID), strings.NewReader(`{"method":"GET","path":"/"}`))
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			resp, err := srv.Client().Do(req)
-			if err == nil {
-				resp.Body.Close()
-			}
-		}()
-		select {
-		case <-started:
-		case <-time.After(2 * time.Second):
-			t.Fatal("not started")
-		}
-		cancel()
-		select {
-		case <-stopped:
-		case <-time.After(2 * time.Second):
-			t.Fatal("wire cancellation did not reach upstream")
-		}
-		select {
-		case <-done:
-		case <-time.After(2 * time.Second):
-			t.Fatal("client not joined")
 		}
 	})
 }
@@ -292,7 +210,7 @@ func TestHTTPMetadataCRUD(t *testing.T) {
 	}
 }
 
-func TestHTTPProxyAuthAndIsolation(t *testing.T) {
+func TestHTTPExecutorAuthAndIsolation(t *testing.T) {
 	for _, mode := range []string{"bearer", "x_api_key", "basic"} {
 		t.Run(mode, func(t *testing.T) {
 			var calls atomic.Int32
@@ -305,8 +223,8 @@ func TestHTTPProxyAuthAndIsolation(t *testing.T) {
 				if string(b) != "{\"x\":1}" || r.Header.Get("Content-Type") != "application/json" {
 					t.Errorf("body/type=%q %q", b, r.Header.Get("Content-Type"))
 				}
-				if r.Host == "attacker.invalid" {
-					t.Error("incoming Host forwarded")
+				if r.Host != r.Context().Value(http.LocalAddrContextKey).(net.Addr).String() {
+					t.Error("request did not use saved origin")
 				}
 				if r.Header.Get("Cookie") != "" || r.Header.Get("Proxy-Authorization") != "" || r.Header.Get("X-Incoming") != "" {
 					t.Error("incoming headers forwarded")
@@ -333,7 +251,8 @@ func TestHTTPProxyAuthAndIsolation(t *testing.T) {
 				w.Write([]byte{0, 255, 'x'})
 			}))
 			defer upstream.Close()
-			h, s, _ := newTestAPI(t)
+			_, s, _ := newTestAPI(t)
+			h := profiles.New(s, audit.New(s))
 			p := model.HTTPProfile{Name: "api", Origin: upstream.URL, AuthType: mode}
 			if mode == "basic" {
 				p.Username = []byte("user")
@@ -345,30 +264,13 @@ func TestHTTPProxyAuthAndIsolation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			body, _ := json.Marshal(model.HTTPProxyRequest{Method: "POST", Path: "/v1/items?x=a%2Fb", Body: []byte(`{"x":1}`)})
-			req := httptest.NewRequest("POST", fmt.Sprintf("/api/v1/http-connections/%d/request", p.ID), bytes.NewReader(body))
-			req.Host = "attacker.invalid"
-			req.Header.Set("Authorization", "caller")
-			req.Header.Set("Cookie", "caller=1")
-			req.Header.Set("Proxy-Authorization", "proxy")
-			req.Header.Set("X-Incoming", "secret")
-			rec := httptest.NewRecorder()
-			h.ServeHTTP(rec, req)
-			if rec.Code != 200 {
-				t.Fatalf("proxy=%d %s", rec.Code, rec.Body.String())
-			}
-			if rec.Header().Get("Cache-Control") != "no-store" {
-				t.Fatal("credentialed upstream response must not be cached")
-			}
-			var out model.HTTPProxyResponse
-			if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			req := model.HTTPProxyRequest{Method: "POST", Path: "/v1/items?x=a%2Fb", Body: []byte(`{"x":1}`)}
+			out, err := h.RequestHTTPByName(context.Background(), p.Name, "fixture", req)
+			if err != nil {
 				t.Fatal(err)
 			}
 			if out.StatusCode != 422 || !bytes.Equal(out.Body, []byte{0, 255, 'x'}) {
 				t.Fatalf("out=%+v", out)
-			}
-			if rec.Header().Get("Set-Cookie") != "" || rec.Header().Get("Location") != "" || !strings.HasPrefix(rec.Header().Get("Content-Type"), "application/json") {
-				t.Fatal("upstream headers affected Warden")
 			}
 			if calls.Load() != 1 {
 				t.Fatal(calls.Load())
@@ -377,7 +279,7 @@ func TestHTTPProxyAuthAndIsolation(t *testing.T) {
 	}
 }
 
-func TestHTTPProxyRejectsOverridesAndRedirects(t *testing.T) {
+func TestHTTPExecutorRejectsOverridesAndRedirects(t *testing.T) {
 	var targetCalls atomic.Int32
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { targetCalls.Add(1) }))
 	defer target.Close()
@@ -389,51 +291,50 @@ func TestHTTPProxyRejectsOverridesAndRedirects(t *testing.T) {
 		w.Write([]byte("redirect"))
 	}))
 	defer origin.Close()
-	h, s, _ := newTestAPI(t)
+	_, s, _ := newTestAPI(t)
+	h := profiles.New(s, audit.New(s))
 	p, err := s.CreateHTTP(context.Background(), model.HTTPProfile{Name: "api", Origin: origin.URL, AuthType: "bearer", Credential: []byte("saved")})
 	if err != nil {
 		t.Fatal(err)
 	}
-	route := fmt.Sprintf("/api/v1/http-connections/%d/request", p.ID)
+	call := func(method, path string) (model.HTTPProxyResponse, error) {
+		return h.RequestHTTPByName(context.Background(), p.Name, "fixture", model.HTTPProxyRequest{Method: method, Path: path})
+	}
 	for _, path := range []string{target.URL, "//" + strings.TrimPrefix(target.URL, "http://"), "relative", "/x#fragment", "/x#", "/bad%zz", "/bad\r\n", "/\\host", ""} {
-		b, _ := json.Marshal(model.HTTPProxyRequest{Method: "GET", Path: path})
-		r := doRequest(t, h, "POST", route, string(b))
-		if r.Code != 400 {
-			t.Fatalf("path %q: %d %s", path, r.Code, r.Body.String())
+		if _, err := call("GET", path); err == nil {
+			t.Fatalf("path %q accepted", path)
 		}
 	}
 	for _, method := range []string{"", "BAD METHOD", "GET\r\nX: x", "CONNECT", "TRACE", "get"} {
-		b, _ := json.Marshal(model.HTTPProxyRequest{Method: method, Path: "/"})
-		if r := doRequest(t, h, "POST", route, string(b)); r.Code != 400 {
-			t.Fatalf("method %q accepted: %d", method, r.Code)
+		if _, err := call(method, "/"); err == nil {
+			t.Fatalf("method %q accepted", method)
 		}
-	}
-	if r := doRequest(t, h, "POST", route, `{"method":"GET","path":"/","headers":{"Authorization":"evil"}}`); r.Code != 400 {
-		t.Fatal("headers accepted")
 	}
 	if originCalls.Load() != 0 {
 		t.Fatal("invalid requests reached upstream")
 	}
-	r := doRequest(t, h, "POST", route, `{"method":"GET","path":"/"}`)
-	var out model.HTTPProxyResponse
-	json.Unmarshal(r.Body.Bytes(), &out)
-	if r.Code != 200 || out.StatusCode != 307 || string(out.Body) != "redirect" {
-		t.Fatalf("redirect=%d %s", r.Code, r.Body.String())
+	out, err := call("GET", "/")
+	if err != nil || out.StatusCode != 307 || string(out.Body) != "redirect" {
+		t.Fatalf("redirect=%v %s %v", out.StatusCode, out.Body, err)
 	}
 	if targetCalls.Load() != 0 {
 		t.Fatal("redirect followed")
 	}
 }
 
-func TestHTTPProxyTLSBoundsAndCancellation(t *testing.T) {
+func TestHTTPExecutorTLSBoundsAndCancellation(t *testing.T) {
 	t.Run("untrusted TLS", func(t *testing.T) {
 		up := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { t.Error("untrusted TLS reached handler") }))
 		defer up.Close()
-		h, s, _ := newTestAPI(t)
-		p, _ := s.CreateHTTP(context.Background(), model.HTTPProfile{Name: "tls", Origin: up.URL, AuthType: "bearer", Credential: []byte("saved")})
-		r := doRequest(t, h, "POST", fmt.Sprintf("/api/v1/http-connections/%d/request", p.ID), `{"method":"GET","path":"/"}`)
-		if r.Code != 502 || strings.Contains(r.Body.String(), "x509") || strings.Contains(r.Body.String(), up.URL) {
-			t.Fatalf("TLS error=%d %s", r.Code, r.Body.String())
+		_, s, _ := newTestAPI(t)
+		h := profiles.New(s, audit.New(s))
+		p, err := s.CreateHTTP(context.Background(), model.HTTPProfile{Name: "tls", Origin: up.URL, AuthType: "bearer", Credential: []byte("saved")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = h.RequestHTTPByName(context.Background(), p.Name, "fixture", model.HTTPProxyRequest{Method: "GET", Path: "/"})
+		if err == nil || err.Error() != "upstream request failed" {
+			t.Fatalf("unsafe TLS error: %v", err)
 		}
 	})
 	t.Run("sizes", func(t *testing.T) {
@@ -450,28 +351,24 @@ func TestHTTPProxyTLSBoundsAndCancellation(t *testing.T) {
 			w.Write(bytes.Repeat([]byte("x"), model.HTTPMaxResponseBytes+1))
 		}))
 		defer up.Close()
-		h, s, _ := newTestAPI(t)
-		p, _ := s.CreateHTTP(context.Background(), model.HTTPProfile{Name: "size", Origin: up.URL, AuthType: "bearer", Credential: []byte("saved")})
-		route := fmt.Sprintf("/api/v1/http-connections/%d/request", p.ID)
-		b, _ := json.Marshal(model.HTTPProxyRequest{Method: "POST", Path: "/", Body: bytes.Repeat([]byte("x"), model.HTTPMaxRequestBytes+1)})
-		if r := doRequest(t, h, "POST", route, string(b)); r.Code != 413 {
-			t.Fatalf("request limit=%d", r.Code)
+		_, s, _ := newTestAPI(t)
+		h := profiles.New(s, audit.New(s))
+		p, err := s.CreateHTTP(context.Background(), model.HTTPProfile{Name: "size", Origin: up.URL, AuthType: "bearer", Credential: []byte("saved")})
+		if err != nil {
+			t.Fatal(err)
 		}
-		if calls.Load() != 0 {
-			t.Fatal("oversize sent")
+		call := func(method, path string, body []byte) (model.HTTPProxyResponse, error) {
+			return h.RequestHTTPByName(context.Background(), p.Name, "fixture", model.HTTPProxyRequest{Method: method, Path: path, Body: body})
 		}
-		if r := doRequest(t, h, "POST", route, strings.Repeat(" ", 2<<20)+`{}`); r.Code != 413 {
-			t.Fatalf("envelope limit=%d", r.Code)
+		if _, err := call("POST", "/", bytes.Repeat([]byte("x"), model.HTTPMaxRequestBytes+1)); err == nil || calls.Load() != 0 {
+			t.Fatalf("oversize request dispatched: err=%v calls=%d", err, calls.Load())
 		}
-		if r := doRequest(t, h, "POST", route, `{"method":"GET","path":"/"}`); r.Code != 502 {
-			t.Fatalf("response limit=%d", r.Code)
+		if _, err := call("GET", "/", nil); err == nil || err.Error() != "upstream request failed" {
+			t.Fatalf("response limit: %v", err)
 		}
-		b, _ = json.Marshal(model.HTTPProxyRequest{Method: "POST", Path: "/exact", Body: bytes.Repeat([]byte("x"), model.HTTPMaxRequestBytes)})
-		r := doRequest(t, h, "POST", route, string(b))
-		var out model.HTTPProxyResponse
-		json.Unmarshal(r.Body.Bytes(), &out)
-		if r.Code != 200 || len(out.Body) != model.HTTPMaxResponseBytes {
-			t.Fatalf("exact limits=%d len=%d", r.Code, len(out.Body))
+		out, err := call("POST", "/exact", bytes.Repeat([]byte("x"), model.HTTPMaxRequestBytes))
+		if err != nil || out.StatusCode != 200 || len(out.Body) != model.HTTPMaxResponseBytes {
+			t.Fatalf("exact limits: status=%d len=%d err=%v", out.StatusCode, len(out.Body), err)
 		}
 	})
 	t.Run("caller cancellation", func(t *testing.T) {
@@ -479,13 +376,19 @@ func TestHTTPProxyTLSBoundsAndCancellation(t *testing.T) {
 		stopped := make(chan struct{})
 		up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { close(started); <-r.Context().Done(); close(stopped) }))
 		defer up.Close()
-		h, s, _ := newTestAPI(t)
-		p, _ := s.CreateHTTP(context.Background(), model.HTTPProfile{Name: "cancel", Origin: up.URL, AuthType: "bearer", Credential: []byte("saved")})
+		_, s, _ := newTestAPI(t)
+		h := profiles.New(s, audit.New(s))
+		p, err := s.CreateHTTP(context.Background(), model.HTTPProfile{Name: "cancel", Origin: up.URL, AuthType: "bearer", Credential: []byte("saved")})
+		if err != nil {
+			t.Fatal(err)
+		}
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		req := httptest.NewRequest("POST", fmt.Sprintf("/api/v1/http-connections/%d/request", p.ID), strings.NewReader(`{"method":"GET","path":"/"}`)).WithContext(ctx)
-		done := make(chan struct{})
-		go func() { defer close(done); h.ServeHTTP(httptest.NewRecorder(), req) }()
+		done := make(chan error, 1)
+		go func() {
+			_, err := h.RequestHTTPByName(ctx, p.Name, "fixture", model.HTTPProxyRequest{Method: "GET", Path: "/"})
+			done <- err
+		}()
 		select {
 		case <-started:
 		case <-time.After(2 * time.Second):
@@ -498,7 +401,10 @@ func TestHTTPProxyTLSBoundsAndCancellation(t *testing.T) {
 			t.Fatal("upstream not canceled")
 		}
 		select {
-		case <-done:
+		case err := <-done:
+			if err == nil || err.Error() != "upstream request canceled or timed out" {
+				t.Fatalf("cancel: %v", err)
+			}
 		case <-time.After(2 * time.Second):
 			t.Fatal("handler not joined")
 		}

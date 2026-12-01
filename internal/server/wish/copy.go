@@ -19,17 +19,17 @@ import (
 func (m *Manager) serveCopy(ctx context.Context, conn *callerConn, command string, stdin io.Reader, stdout, stderr io.Writer) (int, func()) {
 	req, err := wishwire.DecodeCopy(command)
 	if err != nil {
-		fmt.Fprintln(stderr, "wish cp: invalid native rsync request")
+		fmt.Fprintln(stderr, "cp: invalid native rsync request")
 		return 2, nil
 	}
 	bundle, err := m.activeBundle(ctx, req.Profile)
 	if err != nil {
-		reportBundleError(stderr, "wish cp", err)
+		reportBundleError(stderr, "cp", err)
 		return 1, nil
 	}
 	graph, err := dialStrictGraph(ctx, bundle)
 	if err != nil {
-		fmt.Fprintln(stderr, "wish cp: could not connect to target (check routing, credentials and host trust)")
+		fmt.Fprintln(stderr, "cp: could not connect to target (check routing, credentials and host trust)")
 		return 1, nil
 	}
 	defer graph.Close()
@@ -42,9 +42,9 @@ func (m *Manager) serveCopy(ctx context.Context, conn *callerConn, command strin
 	case ctx.Err() != nil:
 		exit = 1
 	case exit == 127:
-		fmt.Fprintln(stderr, "wish cp: native rsync is required on the target's PATH")
+		fmt.Fprintln(stderr, "cp: native rsync is required on the target's PATH")
 	case err != nil:
-		fmt.Fprintln(stderr, "wish cp: target rsync session could not complete")
+		fmt.Fprintln(stderr, "cp: target rsync session could not complete")
 	}
 	if pump == nil {
 		return exit, nil

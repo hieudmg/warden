@@ -112,18 +112,6 @@ func TestArchiveStateAPIRejectsInvalidStateAndAuditsFailure(t *testing.T) {
 	}
 }
 
-func TestArchivedTransportReturnsGenericNotFound(t *testing.T) {
-	mux, s, _ := newTestAPI(t)
-	p := createSSH(t, s, "archived", "[]")
-	if err := s.SetSSHArchived(context.Background(), p.ID, true); err != nil {
-		t.Fatal(err)
-	}
-	rec := doRequest(t, mux, "GET", fmt.Sprintf("/api/v1/transport/ssh/%d", p.ID), "")
-	if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), `"code":"not_found"`) || !strings.Contains(rec.Body.String(), `"message":"connection not found"`) {
-		t.Fatalf("archived transport response = %d %s", rec.Code, rec.Body.String())
-	}
-}
-
 func TestListSSHRedactsSecrets(t *testing.T) {
 	mux, s, _ := newTestAPI(t)
 	ctx := context.Background()
@@ -715,139 +703,6 @@ func TestSSHDependents(t *testing.T) {
 	}
 }
 
-func TestTransportSSHNoStoreAndPlaintext(t *testing.T) {
-	mux, s, _ := newTestAPI(t)
-	created, err := s.CreateSSH(context.Background(), model.SSHProfile{
-		Name: "t", Host: "h.invalid", Port: 22, Username: "u",
-		Password: []byte("topsecret"), JumpConnectionIDs: "[]",
-	})
-	if err != nil {
-		t.Fatalf("CreateSSH: %v", err)
-	}
-
-	rec := doRequest(t, mux, "GET", fmt.Sprintf("/api/v1/transport/ssh/%d", created.ID), "")
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
-	}
-	if got := rec.Header().Get("Cache-Control"); got != "no-store" {
-		t.Errorf("Cache-Control = %q, want no-store", got)
-	}
-	var bundle model.SSHBundle
-	if err := json.Unmarshal(rec.Body.Bytes(), &bundle); err != nil {
-		t.Fatalf("decode transport response: %v", err)
-	}
-	if string(bundle.Target.Password) != "topsecret" {
-		t.Errorf("transport password = %q, want decrypted topsecret", bundle.Target.Password)
-	}
-}
-
-func TestTransportSSHGraphError(t *testing.T) {
-	mux, s, _ := newTestAPI(t)
-	target := createSSH(t, s, "broken", "[999999]")
-
-	rec := doRequest(t, mux, "GET", fmt.Sprintf("/api/v1/transport/ssh/%d", target.ID), "")
-	if rec.Code != http.StatusUnprocessableEntity {
-		t.Fatalf("status = %d, want 422, body=%s", rec.Code, rec.Body.String())
-	}
-	var e struct {
-		Code string `json:"code"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &e); err != nil {
-		t.Fatalf("decode error body: %v", err)
-	}
-	if e.Code != "invalid_graph" {
-		t.Errorf("error code = %q, want invalid_graph", e.Code)
-	}
-}
-
-func TestTransportSSHNotFound(t *testing.T) {
-	mux, _, _ := newTestAPI(t)
-	rec := doRequest(t, mux, "GET", "/api/v1/transport/ssh/999999", "")
-	if rec.Code != http.StatusNotFound {
-		t.Fatalf("status = %d, want 404, body=%s", rec.Code, rec.Body.String())
-	}
-	var e struct {
-		Code string `json:"code"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &e); err != nil {
-		t.Fatalf("decode error body: %v", err)
-	}
-	if e.Code != "not_found" {
-		t.Errorf("error code = %q, want not_found", e.Code)
-	}
-}
-
-func TestTransportDBSelectsNamedDatabase(t *testing.T) {
-	mux, s, _ := newTestAPI(t)
-	dbp, err := s.CreateDB(context.Background(), model.DBProfile{
-		Name: "multi", Host: "db.invalid", Port: 3306, Username: "app",
-		Password: []byte("db-password"), Databases: []model.DatabaseInfo{
-			{Name: "main", IsDefault: true}, {Name: "audit"},
-		},
-	})
-	if err != nil {
-		t.Fatalf("CreateDB: %v", err)
-	}
-
-	rec := doRequest(t, mux, "GET", fmt.Sprintf("/api/v1/transport/db/%d?database=audit", dbp.ID), "")
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
-	}
-	var bundle model.DBBundle
-	if err := json.Unmarshal(rec.Body.Bytes(), &bundle); err != nil {
-		t.Fatalf("decode transport response: %v", err)
-	}
-	if bundle.Database != "audit" {
-		t.Fatalf("database = %q, want audit", bundle.Database)
-	}
-}
-
-func TestTransportDBRejectsUnknownDatabase(t *testing.T) {
-	mux, s, _ := newTestAPI(t)
-	dbp := createDB(t, s, "app", 0)
-
-	rec := doRequest(t, mux, "GET", fmt.Sprintf("/api/v1/transport/db/%d?database=missing", dbp.ID), "")
-	if rec.Code != http.StatusUnprocessableEntity {
-		t.Fatalf("status = %d, want 422, body=%s", rec.Code, rec.Body.String())
-	}
-	var response struct {
-		Code string `json:"code"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
-		t.Fatalf("decode error response: %v", err)
-	}
-	if response.Code != "validation_error" {
-		t.Fatalf("error code = %q, want validation_error", response.Code)
-	}
-}
-
-func TestTransportDBOverSSH(t *testing.T) {
-	mux, s, _ := newTestAPI(t)
-	target := createSSH(t, s, "jump", "[]")
-	dbp := createDB(t, s, "app", target.ID)
-
-	rec := doRequest(t, mux, "GET", fmt.Sprintf("/api/v1/transport/db/%d", dbp.ID), "")
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
-	}
-	if got := rec.Header().Get("Cache-Control"); got != "no-store" {
-		t.Errorf("Cache-Control = %q, want no-store", got)
-	}
-	var bundle model.DBBundle
-	if err := json.Unmarshal(rec.Body.Bytes(), &bundle); err != nil {
-		t.Fatalf("decode transport response: %v", err)
-	}
-	if string(bundle.Password) != "dbpw-app" {
-		t.Errorf("db password = %q, want decrypted dbpw-app", bundle.Password)
-	}
-	if bundle.SSH == nil {
-		t.Fatal("transport db response missing ssh graph")
-	}
-	if string(bundle.SSH.Target.Password) != "pw-jump" {
-		t.Errorf("ssh target password = %q, want decrypted pw-jump", bundle.SSH.Target.Password)
-	}
-}
-
 func TestCreateDBAcceptsDatabasesAndReturnsLegacyDefaultAlias(t *testing.T) {
 	mux, s, _ := newTestAPI(t)
 	body := `{"name":"multi","host":"db.invalid","port":3306,"username":"u","databases":[{"name":"main","is_default":true},{"name":"audit","is_default":false}]}`
@@ -926,35 +781,6 @@ func TestCreateDBRejectsDatabaseWithEmptyDatabasesList(t *testing.T) {
 				t.Fatalf("status = %d, want 400, body=%s", rec.Code, rec.Body.String())
 			}
 		})
-	}
-}
-
-func TestTransportDBOverSSHSelectsNamedDatabase(t *testing.T) {
-	mux, s, _ := newTestAPI(t)
-	target := createSSH(t, s, "named-jump", "[]")
-	db, err := s.CreateDB(context.Background(), model.DBProfile{
-		Name: "named-tunneled", Host: "db.invalid", Port: 3306, Username: "app",
-		Password: []byte("db-password"), Databases: []model.DatabaseInfo{
-			{Name: "main", IsDefault: true}, {Name: "audit"},
-		}, SSHConnectionID: target.ID,
-	})
-	if err != nil {
-		t.Fatalf("CreateDB: %v", err)
-	}
-
-	rec := doRequest(t, mux, "GET", fmt.Sprintf("/api/v1/transport/db/%d?database=audit", db.ID), "")
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
-	}
-	var bundle model.DBBundle
-	if err := json.Unmarshal(rec.Body.Bytes(), &bundle); err != nil {
-		t.Fatalf("decode transport response: %v", err)
-	}
-	if bundle.Database != "audit" {
-		t.Fatalf("database = %q, want audit", bundle.Database)
-	}
-	if bundle.SSH == nil || bundle.SSH.Target.Name != "named-jump" {
-		t.Fatalf("transport bundle ssh = %#v, want named-jump graph", bundle.SSH)
 	}
 }
 

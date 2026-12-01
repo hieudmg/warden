@@ -2,7 +2,6 @@ package db
 
 import (
 	"context"
-	"database/sql"
 	"database/sql/driver"
 	"errors"
 	"fmt"
@@ -22,7 +21,7 @@ const MaxSQLBytes = 1 << 20 // 1 MiB
 
 // QueryOptions controls database result presentation.
 type QueryOptions struct {
-	// NonInteractive emits machine-readable output and suppresses decorative
+	// NonInteractive emits TSV output and suppresses decorative
 	// status text such as "Query OK".
 	NonInteractive bool
 }
@@ -30,50 +29,6 @@ type QueryOptions struct {
 // DialContextFunc dials a database connection for the MySQL driver. The
 // network and address arguments match mysql.Config.DialFunc.
 type DialContextFunc func(context.Context, string, string) (net.Conn, error)
-
-// RunQuery connects to the bundle's database locally and executes one SQL
-// statement, streaming the result to out in a stable tabular format.
-// Profiles with an SSH graph are tunneled through it. The password never
-// appears in returned errors or output.
-func RunQuery(ctx context.Context, bundle model.DBBundle, sqlText string, out io.Writer) error {
-	return RunQueryWithOptions(ctx, bundle, sqlText, out, QueryOptions{})
-}
-
-// RunQueryWithOptions executes one SQL statement and applies the requested
-// result presentation. Profiles with an SSH graph are tunneled through it.
-func RunQueryWithOptions(ctx context.Context, bundle model.DBBundle, sqlText string, out io.Writer, options QueryOptions) error {
-	if err := validateSQL(sqlText); err != nil {
-		return err
-	}
-
-	var dial DialContextFunc
-	if bundle.SSH != nil {
-		addr := net.JoinHostPort(bundle.Host, strconv.Itoa(bundle.Port))
-		tunnel, err := NewTunnelDialer(ctx, *bundle.SSH, addr)
-		if err != nil {
-			return sanitize(err, bundle)
-		}
-		defer tunnel.Close()
-		dial = tunnel.DialContext
-	}
-	return RunQueryWithDialContextAndOptions(ctx, bundle, sqlText, out, dial, options)
-}
-
-// RunQueryWithDialContext executes one SQL statement using dial when it is
-// non-nil. A nil dial leaves the MySQL driver on its normal direct TCP path;
-// callers with a borrowed SSH graph provide the graph-backed dial function.
-func RunQueryWithDialContext(ctx context.Context, bundle model.DBBundle, sqlText string, out io.Writer, dial DialContextFunc) error {
-	return RunQueryWithDialContextAndOptions(ctx, bundle, sqlText, out, dial, QueryOptions{})
-}
-
-// RunQueryWithDialContextAndOptions is the dial-injectable form of
-// RunQueryWithOptions used by the local connection agent.
-func RunQueryWithDialContextAndOptions(ctx context.Context, bundle model.DBBundle, sqlText string, out io.Writer, dial DialContextFunc, options QueryOptions) error {
-	if err := validateSQL(sqlText); err != nil {
-		return err
-	}
-	return runQueryWithDialContext(ctx, bundle, sqlText, out, dial, options)
-}
 
 func validateSQL(sqlText string) error {
 	if strings.TrimSpace(sqlText) == "" {
@@ -107,57 +62,6 @@ func mysqlConnector(bundle model.DBBundle, dial DialContextFunc, logger mysql.Lo
 	return mysql.NewConnector(&cfg)
 }
 
-func runQueryWithDialContext(ctx context.Context, bundle model.DBBundle, sqlText string, out io.Writer, dial DialContextFunc, options QueryOptions) error {
-	connector, err := mysqlConnector(bundle, dial, nil)
-	if err != nil {
-		return sanitize(err, bundle)
-	}
-	db := sql.OpenDB(connector)
-	defer db.Close()
-
-	rows, err := db.QueryContext(ctx, sqlText)
-	if err != nil {
-		return sanitize(err, bundle)
-	}
-	defer rows.Close()
-
-	cols, err := rows.Columns()
-	if err != nil {
-		return sanitize(err, bundle)
-	}
-	if len(cols) == 0 {
-		// The server answered with an OK packet: the statement produced
-		// no result set (e.g. INSERT/UPDATE).
-		_ = WriteResult(out, cols, nil, options)
-		return nil
-	}
-
-	var values [][]string
-	for rows.Next() {
-		row, err := scanRow(rows, len(cols))
-		if err != nil {
-			return sanitize(err, bundle)
-		}
-		values = append(values, row)
-	}
-	if err := rows.Err(); err != nil {
-		return sanitize(err, bundle)
-	}
-	return WriteResult(out, cols, values, options)
-}
-
-func scanRow(rows *sql.Rows, count int) ([]string, error) {
-	raw := make([]any, count)
-	ptrs := make([]any, count)
-	for i := range raw {
-		ptrs[i] = &raw[i]
-	}
-	if err := rows.Scan(ptrs...); err != nil {
-		return nil, err
-	}
-	return formatRow(raw), nil
-}
-
 // WriteResult renders a completed query using the same format for local and
 // hosted execution. Cells are already normalized by scanRow.
 func WriteResult(out io.Writer, cols []string, values [][]string, options QueryOptions) error {
@@ -173,40 +77,6 @@ func WriteResult(out io.Writer, cols []string, values [][]string, options QueryO
 	}
 	return writeTable(out, cols, values)
 }
-
-// sanitize removes the bundle's password from an error message. Errors
-// that contain no password are returned unchanged so error wrapping and
-// errors.Is keep working. When the password is found and scrubbed, the
-// original error chain is preserved through redactedError so callers can
-// still classify the underlying failure.
-//
-// Tradeoff: a short password (e.g. "a") replaces characters inside
-// unrelated error text, mangling the message even though the chain stays
-// intact; callers should rely on errors.Is/As rather than the message.
-func sanitize(err error, bundle model.DBBundle) error {
-	if err == nil {
-		return nil
-	}
-	secret := string(bundle.Password)
-	if secret == "" {
-		return err
-	}
-	msg := strings.ReplaceAll(err.Error(), secret, "***")
-	if msg == err.Error() {
-		return err
-	}
-	return &redactedError{msg: msg, err: err}
-}
-
-// redactedError carries a password-scrubbed message while unwrapping to
-// the original error, preserving errors.Is/errors.As classification.
-type redactedError struct {
-	msg string
-	err error
-}
-
-func (e *redactedError) Error() string { return e.msg }
-func (e *redactedError) Unwrap() error { return e.err }
 
 // formatRow converts scanned database values to printable strings. nil
 // becomes NULL; byte slices (MySQL text columns) become strings.

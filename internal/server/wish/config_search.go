@@ -23,7 +23,7 @@ func (m *Manager) serveConfigSearch(ctx context.Context, conn *callerConn, stdin
 		return 1
 	}
 	if err != nil || len(fields[0]) != 1 || fields[0][0] > 1 || !wishwire.ValidConfigSearchQuery(string(fields[1])) {
-		fmt.Fprintln(stderr, "wish config search: invalid request frame")
+		fmt.Fprintln(stderr, "config search: invalid request frame")
 		return 2
 	}
 	query := string(fields[1])
@@ -32,9 +32,9 @@ func (m *Manager) serveConfigSearch(ctx context.Context, conn *callerConn, stdin
 	sshConns, dbConns, httpConns, err := m.store.ActiveConfigSearchMetadata(ctx)
 	if err != nil {
 		if errors.Is(err, store.ErrConfigSearchLimit) {
-			fmt.Fprintln(stderr, "wish config search: active metadata exceeds search limits")
+			fmt.Fprintln(stderr, "config search: active metadata exceeds search limits")
 		} else {
-			fmt.Fprintln(stderr, "wish config search: could not read active metadata")
+			fmt.Fprintln(stderr, "config search: could not read active metadata")
 		}
 		return 1
 	}
@@ -53,12 +53,12 @@ func (m *Manager) serveConfigSearch(ctx context.Context, conn *callerConn, stdin
 		searchableBytes += len(c.Name) + len(c.Origin)
 	}
 	if searchableBytes > maxConfigSearchWork/len(query) {
-		fmt.Fprintln(stderr, "wish config search: search exceeds work limit; try a shorter query")
+		fmt.Fprintln(stderr, "config search: search exceeds work limit; try a shorter query")
 		return 1
 	}
 	var out configSearchOutput
 	if err := configsearch.Write(&out, query, sshConns, dbConns, httpConns, fields[0][0] == 1); err != nil {
-		fmt.Fprintln(stderr, "wish config search: results exceed output limit")
+		fmt.Fprintln(stderr, "config search: results exceed output limit")
 		return 1
 	}
 	if ctx.Err() != nil {

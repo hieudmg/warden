@@ -42,7 +42,7 @@ func TestResolveSSHBundleRejectsArchivedTargetAndJump(t *testing.T) {
 	}
 }
 
-func TestResolveDBBundleRejectsArchivedTarget(t *testing.T) {
+func TestResolveDBBundleByNameRejectsArchivedTarget(t *testing.T) {
 	_, s, _ := newTestAPI(t)
 	db, err := s.CreateDB(context.Background(), model.DBProfile{Name: "archived-db", Host: "db.invalid", Port: 3306, Username: "u", Databases: []model.DatabaseInfo{{Name: "app", IsDefault: true}}})
 	if err != nil {
@@ -51,7 +51,7 @@ func TestResolveDBBundleRejectsArchivedTarget(t *testing.T) {
 	if err := s.SetDBArchived(context.Background(), db.ID, true); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := profiles.NewResolver(s).ResolveDBBundle(context.Background(), db.ID); !errors.Is(err, store.ErrNotFound) {
+	if _, err := profiles.NewResolver(s).ResolveDBBundleByName(context.Background(), db.Name, ""); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("archived DB error = %v, want ErrNotFound", err)
 	}
 }
@@ -254,7 +254,7 @@ func TestResolveSSHBundleRejectsChainExceedingMaxJumpDepth(t *testing.T) {
 	}
 }
 
-func TestResolveDBBundleSelectsNamedDatabase(t *testing.T) {
+func TestResolveDBBundleByNameSelectsNamedDatabase(t *testing.T) {
 	_, s, _ := newTestAPI(t)
 	r := profiles.NewResolver(s)
 	ctx := context.Background()
@@ -269,9 +269,9 @@ func TestResolveDBBundleSelectsNamedDatabase(t *testing.T) {
 		t.Fatalf("CreateDB: %v", err)
 	}
 
-	bundle, err := r.ResolveDBBundle(ctx, dbp.ID, "audit")
+	bundle, err := r.ResolveDBBundleByName(ctx, dbp.Name, "audit")
 	if err != nil {
-		t.Fatalf("ResolveDBBundle: %v", err)
+		t.Fatalf("ResolveDBBundleByName: %v", err)
 	}
 	if bundle.Database != "audit" {
 		t.Fatalf("database = %q, want audit", bundle.Database)
@@ -280,20 +280,20 @@ func TestResolveDBBundleSelectsNamedDatabase(t *testing.T) {
 		t.Fatalf("password = %q, want decrypted secret", bundle.Password)
 	}
 
-	if _, err := r.ResolveDBBundle(ctx, dbp.ID, "missing"); err == nil {
-		t.Fatal("ResolveDBBundle accepted unknown database selector")
+	if _, err := r.ResolveDBBundleByName(ctx, dbp.Name, "missing"); err == nil {
+		t.Fatal("ResolveDBBundleByName accepted unknown database selector")
 	}
 }
 
-func TestResolveDBBundleDirect(t *testing.T) {
+func TestResolveDBBundleByNameDirect(t *testing.T) {
 	_, s, _ := newTestAPI(t)
 	r := profiles.NewResolver(s)
 	ctx := context.Background()
 
 	dbp := createDB(t, s, "direct", 0)
-	bundle, err := r.ResolveDBBundle(ctx, dbp.ID)
+	bundle, err := r.ResolveDBBundleByName(ctx, dbp.Name, "")
 	if err != nil {
-		t.Fatalf("ResolveDBBundle: %v", err)
+		t.Fatalf("ResolveDBBundleByName: %v", err)
 	}
 	if bundle.SSH != nil {
 		t.Errorf("direct DB bundle has SSH graph: %+v", bundle.SSH)
@@ -303,7 +303,7 @@ func TestResolveDBBundleDirect(t *testing.T) {
 	}
 }
 
-func TestResolveDBBundleDefaultsToNamedDefault(t *testing.T) {
+func TestResolveDBBundleByNameDefaultsToNamedDefault(t *testing.T) {
 	_, s, _ := newTestAPI(t)
 	r := profiles.NewResolver(s)
 	ctx := context.Background()
@@ -317,16 +317,16 @@ func TestResolveDBBundleDefaultsToNamedDefault(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateDB: %v", err)
 	}
-	bundle, err := r.ResolveDBBundle(ctx, dbp.ID)
+	bundle, err := r.ResolveDBBundleByName(ctx, dbp.Name, "")
 	if err != nil {
-		t.Fatalf("ResolveDBBundle: %v", err)
+		t.Fatalf("ResolveDBBundleByName: %v", err)
 	}
 	if bundle.Database != "main" {
 		t.Fatalf("database = %q, want main", bundle.Database)
 	}
 }
 
-func TestResolveDBBundleOverSSH(t *testing.T) {
+func TestResolveDBBundleByNameOverSSH(t *testing.T) {
 	_, s, _ := newTestAPI(t)
 	r := profiles.NewResolver(s)
 	ctx := context.Background()
@@ -334,9 +334,9 @@ func TestResolveDBBundleOverSSH(t *testing.T) {
 	target := createSSH(t, s, "target", "[]")
 	dbp := createDB(t, s, "tunneled", target.ID)
 
-	bundle, err := r.ResolveDBBundle(ctx, dbp.ID)
+	bundle, err := r.ResolveDBBundleByName(ctx, dbp.Name, "")
 	if err != nil {
-		t.Fatalf("ResolveDBBundle: %v", err)
+		t.Fatalf("ResolveDBBundleByName: %v", err)
 	}
 	if bundle.SSH == nil {
 		t.Fatal("tunneled DB bundle missing SSH graph")
@@ -349,15 +349,15 @@ func TestResolveDBBundleOverSSH(t *testing.T) {
 	}
 }
 
-func TestResolveDBBundleMissingSSH(t *testing.T) {
+func TestResolveDBBundleByNameMissingSSH(t *testing.T) {
 	_, s, _ := newTestAPI(t)
 	r := profiles.NewResolver(s)
 	ctx := context.Background()
 
 	dbp := createDB(t, s, "broken", 999999)
-	_, err := r.ResolveDBBundle(ctx, dbp.ID)
+	_, err := r.ResolveDBBundleByName(ctx, dbp.Name, "")
 	if err == nil {
-		t.Fatal("ResolveDBBundle succeeded with a missing SSH reference")
+		t.Fatal("ResolveDBBundleByName succeeded with a missing SSH reference")
 	}
 }
 

@@ -3,7 +3,6 @@ package picker
 import (
 	"strconv"
 	"strings"
-	"time"
 
 	"charm.land/bubbles/v2/viewport"
 	"github.com/charmbracelet/x/ansi"
@@ -27,32 +26,7 @@ type Field struct {
 	Value string
 }
 
-// FormatConnection renders every profile field with secrets redacted:
-// Has* booleans become the exact markers [configured] / [not configured]
-// and no secret value is ever emitted. Fields always appear in this order.
-func FormatConnection(c model.SSHConnection) []Field {
-	return []Field{
-		{Label: "ID", Value: strconv.FormatInt(c.ID, 10)},
-		{Label: "Name", Value: orNotSet(c.Name)},
-		{Label: "Note", Value: orNotSet(c.Note)},
-		{Label: "Group", Value: groupValue(c)},
-		{Label: "Host", Value: orNotSet(c.Host)},
-		{Label: "Port", Value: orNotSetInt(c.Port)},
-		{Label: "Username", Value: orNotSet(c.Username)},
-		{Label: "Password", Value: configured(c.HasPassword)},
-		{Label: "Key pair", Value: keyPairValue(c)},
-		{Label: "Proxy host", Value: orNotSet(c.ProxyHost)},
-		{Label: "Proxy port", Value: orNotSetInt(c.ProxyPort)},
-		{Label: "Proxy username", Value: orNotSet(c.ProxyUsername)},
-		{Label: "Proxy password", Value: configured(c.HasProxyPassword)},
-		{Label: "Jump connection IDs", Value: orNotSet(c.JumpConnectionIDs)},
-		{Label: "Default directory", Value: orNotSet(c.DefaultDir)},
-		{Label: "Created at", Value: formatTime(c.CreatedAt)},
-		{Label: "Updated at", Value: formatTime(c.UpdatedAt)},
-	}
-}
-
-func formatHostedConnection(c model.SSHConnection) []Field {
+func connectionFields(c model.SSHConnection) []Field {
 	// The host is free-form. Escape controls and invisible Unicode before
 	// they reach the hosted terminal, without changing filtering.
 	host := strconv.QuoteToASCII(orNotSet(c.Host))
@@ -74,9 +48,6 @@ func pickerContent(state State, width, height int) string {
 
 	columns := width - 1 // Leave the wrapping column unused.
 	title := "warden xssh — pick a connection"
-	if state.hosted {
-		title = "warden wish xssh — pick a connection"
-	}
 	lines := []string{cyan + clamp(title, columns) + reset}
 	if height >= 2 {
 		lines = append(lines, yellow+clamp("Search: "+sanitize(state.query), columns)+reset)
@@ -137,7 +108,7 @@ func pickerDetail(state State, width, height int) []string {
 	}
 	var lines []string
 	if c, ok := state.Selected(); ok {
-		fields := state.fields(c)
+		fields := connectionFields(c)
 		// Allow even the final field to be the first row in the pane.
 		lines = make([]string, len(fields)+height-1)
 		for i, f := range fields {
@@ -244,27 +215,6 @@ func clamp(s string, width int) string {
 	return ansi.TruncateWc(s, width, "")
 }
 
-// keyPairValue renders the connection's stored key-pair reference without
-// disclosing any key material: the pair name when present, a visible
-// missing-reference marker for a nonzero id without a name, and the
-// [not configured] marker when no pair is selected.
-func keyPairValue(c model.SSHConnection) string {
-	if c.KeyPairName != "" {
-		return c.KeyPairName
-	}
-	if c.KeyPairID != 0 {
-		return "Missing key pair #" + strconv.FormatInt(c.KeyPairID, 10)
-	}
-	return "[not configured]"
-}
-
-func configured(has bool) string {
-	if has {
-		return "[configured]"
-	}
-	return "[not configured]"
-}
-
 // groupValue renders the connection's group for the detail pane: the group
 // name when joined, the ungrouped marker for group_id 0, and a visible
 // missing-reference marker when an externally corrupted row carries a
@@ -291,11 +241,4 @@ func orNotSetInt(n int) string {
 		return "(not set)"
 	}
 	return strconv.Itoa(n)
-}
-
-func formatTime(t time.Time) string {
-	if t.IsZero() {
-		return "(not set)"
-	}
-	return t.Format(time.RFC3339)
 }

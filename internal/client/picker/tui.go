@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"runtime"
 	"sync/atomic"
 	"time"
 
@@ -20,19 +19,9 @@ import (
 
 var ErrSelectionAborted = errors.New("selection aborted")
 
-// Select returns a connection only after Tea has stopped rendering and the
-// terminal is restored. Tea never owns the input or changes terminal modes.
-func Select(session terminal.Session, conns []model.SSHConnection) (model.SSHConnection, error) {
-	return selectConnection(context.Background(), session, conns, false)
-}
-
-// SelectHosted renders the same picker on a caller-owned SSH terminal,
-// showing only the hosted metadata and without handling Hub process signals.
-func SelectHosted(ctx context.Context, session terminal.Session, conns []model.SSHConnection) (model.SSHConnection, error) {
-	return selectConnection(ctx, session, conns, true)
-}
-
-func selectConnection(parent context.Context, session terminal.Session, conns []model.SSHConnection, hosted bool) (conn model.SSHConnection, retErr error) {
+// SelectHosted returns a connection only after Tea has stopped rendering and
+// the caller's terminal is restored. It never handles Hub process signals.
+func SelectHosted(parent context.Context, session terminal.Session, conns []model.SSHConnection) (conn model.SSHConnection, retErr error) {
 	if len(conns) == 0 {
 		return conn, errors.New("no ssh connections configured")
 	}
@@ -54,9 +43,8 @@ func selectConnection(parent context.Context, session terminal.Session, conns []
 
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
-	out := &pickerOutput{writer: session.Stdout(), cancel: cancel, crlf: hosted || runtime.GOOS != "windows"}
+	out := &pickerOutput{writer: session.Stdout(), cancel: cancel}
 	state := NewState(conns)
-	state.hosted = hosted
 	m := &pickerModel{
 		state: state, ctx: ctx, output: out,
 		input: pickerInput{session: session},
@@ -64,10 +52,7 @@ func selectConnection(parent context.Context, session terminal.Session, conns []
 	w, h := pickerSize(session)
 	m.resize(w, h)
 	opts := []tea.ProgramOption{tea.WithContext(ctx), tea.WithInput(nil), tea.WithOutput(out),
-		tea.WithWindowSize(w, h), tea.WithColorProfile(colorprofile.ANSI)}
-	if hosted {
-		opts = append(opts, tea.WithoutSignalHandler())
-	}
+		tea.WithWindowSize(w, h), tea.WithColorProfile(colorprofile.ANSI), tea.WithoutSignalHandler()}
 	program := tea.NewProgram(m, opts...)
 	_, err := program.Run()
 	if m.err != nil {
@@ -92,16 +77,12 @@ type pickerOutput struct {
 	writer io.Writer
 	cancel context.CancelFunc
 	ready  atomic.Bool
-	crlf   bool
 	err    error // Tea serializes writes and completes cleanup before Run returns.
 }
 
 func (o *pickerOutput) Write(p []byte) (int, error) {
-	frame := p
-	if o.crlf {
-		// Tea assumes cooked output (LF to CRLF) when it doesn't own a TTY.
-		frame = bytes.ReplaceAll(p, []byte("\n"), []byte("\r\n"))
-	}
+	// Tea assumes cooked output (LF to CRLF) when it doesn't own a TTY.
+	frame := bytes.ReplaceAll(p, []byte("\n"), []byte("\r\n"))
 	n, err := o.writer.Write(frame)
 	if err == nil && n != len(frame) {
 		err = io.ErrShortWrite

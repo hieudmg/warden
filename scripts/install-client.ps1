@@ -165,59 +165,85 @@ public static class WardenInstallerPublication {
     }
 }
 
-try {
-    $ConfigParent = Split-Path -Parent $ConfigFile
-    $Directories = @($Work, $InstallDir, $ConfigDir)
-    if ($ConfigParent) {
-        $Directories += $ConfigParent
+function Validate-WishAddress([string] $Address) {
+    $Word = '[A-Za-z0-9_.][A-Za-z0-9_.-]*'
+    if ($Address -cmatch "^${Word}:(?<port>[0-9]+)$") {
+        $PortText = $Matches.port
+    } elseif ($Address -cmatch "^\[(?<ip>[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*)(%$Word)?\]:(?<port>[0-9]+)$") {
+        $PortText = $Matches.port
+        $Parsed = $null
+        if (-not [Net.IPAddress]::TryParse($Matches.ip, [ref]$Parsed) -or
+            $Parsed.AddressFamily -ne [Net.Sockets.AddressFamily]::InterNetworkV6) {
+            Fail 'invalid bracketed Wish IPv6 address'
+        }
+    } else {
+        Fail 'enter the Wish SSH host:port (bracket IPv6), not the web URL'
     }
-    New-Item -ItemType Directory -Force -Path $Directories | Out-Null
+    $Port = [uint16]0
+    if (-not [uint16]::TryParse($PortText, [ref]$Port) -or $Port -eq 0) {
+        Fail 'Wish port must be between 1 and 65535'
+    }
+}
 
-    $Existing = $null
-    if (Test-Path -LiteralPath $ConfigFile) {
+function Write-NewClientConfig([string] $Path, [string] $WishAddress) {
+    $Parent = [IO.Path]::GetDirectoryName($Path)
+    [void][IO.Directory]::CreateDirectory($Parent)
+    $Temp = Join-Path $Parent ('.warden-client-' + [Guid]::NewGuid().ToString('N'))
+    $Json = @{ wish_addr = $WishAddress } | ConvertTo-Json
+    $Bytes = [Text.Encoding]::UTF8.GetBytes("$Json`n")
+    $File = [IO.File]::Open($Temp, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    try {
         try {
-            $Existing = Get-Content -Raw -LiteralPath $ConfigFile | ConvertFrom-Json
+            $File.Write($Bytes, 0, $Bytes.Length)
+        } finally {
+            $File.Dispose()
+        }
+        # An existing file or reparse point (including a race) must never be overwritten.
+        [IO.File]::Move($Temp, $Path)
+    } finally {
+        [IO.File]::Delete($Temp)
+    }
+}
+
+try {
+    $ConfigProvider = $null
+    $ConfigDrive = $null
+    $ConfigFile = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ConfigFile, [ref]$ConfigProvider, [ref]$ConfigDrive)
+    if ($ConfigProvider.Name -ne 'FileSystem') {
+        Fail 'client config must be a filesystem path'
+    }
+    $Existing = $null
+    try {
+        $Existing = Get-Item -Force -LiteralPath $ConfigFile
+    } catch [System.Management.Automation.ItemNotFoundException] {
+        # First install.
+    }
+
+    $WishAddress = $null
+    if ($Existing) {
+        if ($Existing.PSIsContainer -or ($Existing.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            Fail "client config $ConfigFile must be a regular file, not a link or directory"
+        }
+        try {
+            $Saved = Get-Content -Raw -LiteralPath $ConfigFile | ConvertFrom-Json
         } catch {
             Fail "cannot read existing client config $ConfigFile`: $($_.Exception.Message)"
         }
-    }
-
-    $DefaultEndpoint = if ($Existing -and $Existing.api_base_url) {
-        [string]$Existing.api_base_url
+        if ($Saved.PSObject.Properties.Name -contains 'api_base_url' -or $Saved.PSObject.Properties.Name -contains 'timeout') {
+            Fail "client config $ConfigFile uses retired HTTP settings: back it up, remove api_base_url and timeout, and keep or set wish_addr to the Hub's Wish SSH host:port, not the web URL"
+        }
     } else {
-        'http://127.0.0.1:8080'
-    }
-    $Endpoint = Read-Host "Warden API endpoint [$DefaultEndpoint]"
-    if ([string]::IsNullOrWhiteSpace($Endpoint)) {
-        $Endpoint = $DefaultEndpoint
-    }
-    $Endpoint = $Endpoint.Trim()
-    $ParsedEndpoint = $null
-    if (-not [Uri]::TryCreate($Endpoint, [UriKind]::Absolute, [ref]$ParsedEndpoint) -or
-        ($ParsedEndpoint.Scheme -ne 'http' -and $ParsedEndpoint.Scheme -ne 'https') -or
-        [string]::IsNullOrEmpty($ParsedEndpoint.Host) -or
-        $ParsedEndpoint.Query -or $ParsedEndpoint.Fragment) {
-        Fail 'endpoint must be an http or https URL without query or fragment'
+        $WishAddress = Read-Host 'Warden Wish SSH address (host:port, not the web URL)'
+        Validate-WishAddress $WishAddress
     }
 
+    New-Item -ItemType Directory -Force -Path @($Work, $InstallDir) | Out-Null
     $BinaryTemp = Join-Path $Work $Asset
     Download-AndVerify $Asset $BinaryTemp
     Publish-Binary $BinaryTemp (Join-Path $InstallDir $Asset)
-
-    if ($Existing) {
-        $Existing.api_base_url = $Endpoint
-        $ConfigObject = $Existing
-    } else {
-        $ConfigObject = [ordered]@{
-            api_base_url = $Endpoint
-            timeout = '30s'
-        }
+    if ($WishAddress) {
+        Write-NewClientConfig $ConfigFile $WishAddress
     }
-    $ConfigJson = $ConfigObject | ConvertTo-Json -Depth 10
-    $ConfigTemp = Join-Path $Work 'client.json'
-    $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-    [IO.File]::WriteAllText($ConfigTemp, "$ConfigJson`n", $Utf8NoBom)
-    Move-Item -Force -Path $ConfigTemp -Destination $ConfigFile
 
     $UserPath = [Environment]::GetEnvironmentVariable('Path', 'User')
     $PathEntries = @($UserPath -split ';' | Where-Object { $_ })
@@ -235,7 +261,9 @@ try {
     Write-Host "  `$env:Path += `";$InstallDir`""
     Write-Host "  `$env:WARDEN_CLIENT_CONFIG = `"$ConfigFile`""
     Write-Host ''
-    Write-Host 'To update, rerun this installer; existing client config is preserved except endpoint.'
+    Write-Host 'Enroll a dedicated SSH key in Settings > Wish and pin the verified listener key before connecting.'
+    Write-Host 'Native OpenSSH must be on PATH. For copy, use native rsync on the caller and target.'
+    Write-Host 'To update, rerun this installer; existing client config is never rewritten.'
 } finally {
     if (Test-Path -LiteralPath $Work) {
         Remove-Item -Recurse -Force -LiteralPath $Work

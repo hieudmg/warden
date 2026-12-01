@@ -2,6 +2,7 @@ package picker
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -24,7 +25,6 @@ func TestHostedPickerEscapesHostMetadata(t *testing.T) {
 		Name: "fixture", GroupName: "Operations", Port: 22,
 		Host: "example\x07\u009b\u202e", Note: "private note",
 	}})
-	state.hosted = true
 	view := pickerContent(state, 100, 24)
 	if !strings.Contains(view, `example\a\u009b\u202e`) || strings.Contains(view, "private note") {
 		t.Fatalf("hosted picker did not safely render its limited metadata: %q", view)
@@ -275,39 +275,17 @@ func fieldsText(fields []Field) string {
 	return b.String()
 }
 
-func TestFormatConnectionRedactsSecretsAndShowsAllFields(t *testing.T) {
-	c := model.SSHConnection{
-		ID: 7, Name: "prod", Host: "db.example.test", Port: 2222, Username: "deploy",
-		HasPassword: true, KeyPairID: 11, KeyPairName: "deploy-key",
-		ProxyHost: "proxy.example.test", ProxyPort: 8080, ProxyUsername: "proxy-user",
-		HasProxyPassword: true, JumpConnectionIDs: "[1,2]", DefaultDir: "/srv/app",
-		GroupID: 3, GroupName: "prod", Note: "production bastion",
-	}
-	output := fieldsText(FormatConnection(c))
-	for _, want := range []string{"ID", "prod", "Host", "db.example.test", "Password", "[configured]", "Key pair", "deploy-key", "Proxy password", "Jump connection IDs", "Default directory", "Group: prod", "Note: production bastion"} {
-		if !strings.Contains(output, want) {
-			t.Fatalf("preview missing %q: %q", want, output)
-		}
-	}
-	for _, obsolete := range []string{"Private key", "Private-key passphrase"} {
-		if strings.Contains(output, obsolete) {
-			t.Fatalf("preview renders obsolete field %q: %q", obsolete, output)
-		}
+func TestConnectionFieldsOnlyIncludesHostedMetadata(t *testing.T) {
+	c := model.SSHConnection{ID: 7, Name: "prod", Host: "db.example.test", Port: 2222, GroupName: "Operations", Note: "private note",
+		Username: "private username", KeyPairID: 9, KeyPairName: "private key", HasPassword: true}
+	got := fieldsText(connectionFields(c))
+	const want = "Name: prod\nGroup: Operations\nHost: db.example.test\nPort: 2222\n"
+	if got != want {
+		t.Fatalf("preview = %q, want %q", got, want)
 	}
 }
 
-func TestFormatConnectionMissingKeyPairReference(t *testing.T) {
-	c := model.SSHConnection{ID: 7, KeyPairID: 9}
-	output := fieldsText(FormatConnection(c))
-	if !strings.Contains(output, "Key pair: Missing key pair #9") {
-		t.Fatalf("preview missing dangling key-pair marker: %q", output)
-	}
-	if strings.Contains(output, "PRIVATE-KEY-MATERIAL") || strings.Contains(output, "PHRASE-MATERIAL") {
-		t.Fatalf("preview renders key material: %q", output)
-	}
-}
-
-func TestFormatConnectionGroupDisplay(t *testing.T) {
+func TestConnectionFieldsGroupDisplay(t *testing.T) {
 	cases := []struct {
 		name      string
 		c         model.SSHConnection
@@ -318,7 +296,7 @@ func TestFormatConnectionGroupDisplay(t *testing.T) {
 		{"ungrouped", model.SSHConnection{ID: 9, GroupID: 0}, "(not set)"},
 	}
 	for _, tc := range cases {
-		output := fieldsText(FormatConnection(tc.c))
+		output := fieldsText(connectionFields(tc.c))
 		if !strings.Contains(output, "Group: "+tc.wantValue) {
 			t.Fatalf("%s: preview missing %q: %q", tc.name, "Group: "+tc.wantValue, output)
 		}
@@ -354,7 +332,7 @@ func TestRenderNarrowLayoutKeepsListAndPreviewVisible(t *testing.T) {
 	state := NewState([]model.SSHConnection{{ID: 1, Name: "prod"}, {ID: 2, Name: "staging"}})
 	out := pickerContent(state, 79, 8)
 	s := out
-	for _, want := range []string{"Search: ", "prod", "staging", "ID", ": 1"} {
+	for _, want := range []string{"Search: ", "prod", "staging", "Name", ": prod"} {
 		if !strings.Contains(s, want) {
 			t.Fatalf("narrow render missing %q: %q", want, s)
 		}
@@ -492,9 +470,9 @@ func TestSelectLeavesTypedAheadInputForSSH(t *testing.T) {
 		resize: make(chan struct{}),
 		ansi:   true,
 	}
-	got, err := Select(session, []model.SSHConnection{{ID: 1, Name: "alpha"}})
+	got, err := SelectHosted(context.Background(), session, []model.SSHConnection{{ID: 1, Name: "alpha"}})
 	if err != nil || got.ID != 1 {
-		t.Fatalf("Select() = %#v, %v; want ID 1, nil", got, err)
+		t.Fatalf("SelectHosted() = %#v, %v; want ID 1, nil", got, err)
 	}
 	if rem := in.Remaining(); string(rem) != "b" {
 		t.Fatalf("bytes left for the SSH session after Enter = %q, want \"b\": the picker must not buffer keystrokes typed beyond Enter", rem)
@@ -527,13 +505,13 @@ func TestSelectUsesConsoleRecordsWithoutReadingAhead(t *testing.T) {
 			{}, {'界', 2}, {'\x1b', 1}, {'[', 1}, {'B', 1}, {'\r', 1}, {'x', 1},
 		},
 	}
-	got, err := Select(session, []model.SSHConnection{
+	got, err := SelectHosted(context.Background(), session, []model.SSHConnection{
 		{ID: 1, Name: "alone 界"},
 		{ID: 2, Name: "first 界界"},
 		{ID: 3, Name: "second 界界"},
 	})
 	if err != nil || got.ID != 3 || session.restoreCalls != 1 {
-		t.Fatalf("Select() = ID %d, %v, %d restores; want 3, nil, 1", got.ID, err, session.restoreCalls)
+		t.Fatalf("SelectHosted() = ID %d, %v, %d restores; want 3, nil, 1", got.ID, err, session.restoreCalls)
 	}
 	if len(session.records) != 1 || session.records[0].code != 'x' {
 		t.Fatalf("remaining console records = %+v, want only x", session.records)
@@ -542,9 +520,9 @@ func TestSelectUsesConsoleRecordsWithoutReadingAhead(t *testing.T) {
 
 func TestSelectRestoresTerminalAndReturnsHighlightedConnection(t *testing.T) {
 	session := newFakeSession("\x1b[B\r", 100, 24, true)
-	got, err := Select(session, []model.SSHConnection{{ID: 1, Name: "one"}, {ID: 2, Name: "two"}})
+	got, err := SelectHosted(context.Background(), session, []model.SSHConnection{{ID: 1, Name: "one"}, {ID: 2, Name: "two"}})
 	if err != nil || got.ID != 2 {
-		t.Fatalf("Select() = %#v, %v; want ID 2, nil", got, err)
+		t.Fatalf("SelectHosted() = %#v, %v; want ID 2, nil", got, err)
 	}
 	if session.rawCalls != 1 || session.restoreCalls != 1 {
 		t.Fatalf("raw/restore = %d/%d, want 1/1", session.rawCalls, session.restoreCalls)
@@ -556,9 +534,9 @@ func TestSelectRestoresTerminalAndReturnsHighlightedConnection(t *testing.T) {
 
 func TestSelectRejectsEmptyListBeforeRawMode(t *testing.T) {
 	session := newFakeSession("", 100, 24, true)
-	_, err := Select(session, nil)
+	_, err := SelectHosted(context.Background(), session, nil)
 	if err == nil || !strings.Contains(err.Error(), "no ssh connections configured") {
-		t.Fatalf("Select() err = %v, want 'no ssh connections configured'", err)
+		t.Fatalf("SelectHosted() err = %v, want 'no ssh connections configured'", err)
 	}
 	if session.rawCalls != 0 {
 		t.Fatalf("EnterRaw called %d times for empty list, want 0", session.rawCalls)
@@ -567,9 +545,9 @@ func TestSelectRejectsEmptyListBeforeRawMode(t *testing.T) {
 
 func TestSelectCtrlCCancelsAndRestores(t *testing.T) {
 	session := newFakeSession("\x03", 100, 24, true)
-	_, err := Select(session, []model.SSHConnection{{ID: 1, Name: "one"}})
+	_, err := SelectHosted(context.Background(), session, []model.SSHConnection{{ID: 1, Name: "one"}})
 	if err == nil || !strings.Contains(err.Error(), "selection aborted") {
-		t.Fatalf("Select() err = %v, want 'selection aborted'", err)
+		t.Fatalf("SelectHosted() err = %v, want 'selection aborted'", err)
 	}
 	if session.rawCalls != 1 || session.restoreCalls != 1 {
 		t.Fatalf("raw/restore = %d/%d, want 1/1", session.rawCalls, session.restoreCalls)
@@ -578,9 +556,9 @@ func TestSelectCtrlCCancelsAndRestores(t *testing.T) {
 
 func TestSelectBareESCCancels(t *testing.T) {
 	session := newFakeSession("\x1b", 100, 24, true)
-	_, err := Select(session, []model.SSHConnection{{ID: 1, Name: "one"}})
+	_, err := SelectHosted(context.Background(), session, []model.SSHConnection{{ID: 1, Name: "one"}})
 	if err == nil || !strings.Contains(err.Error(), "selection aborted") {
-		t.Fatalf("Select() err = %v, want 'selection aborted'", err)
+		t.Fatalf("SelectHosted() err = %v, want 'selection aborted'", err)
 	}
 	if session.restoreCalls != 1 {
 		t.Fatalf("Restore called %d times, want 1", session.restoreCalls)
@@ -604,15 +582,15 @@ func TestSelectRejectsIncompatibleFullScreenOutput(t *testing.T) {
 				t.Error("read input despite rejected full-screen output")
 				return true, nil
 			}
-			got, err := Select(session, []model.SSHConnection{{ID: 1, Name: "one"}})
+			got, err := SelectHosted(context.Background(), session, []model.SSHConnection{{ID: 1, Name: "one"}})
 			if !errors.Is(err, modeErr) || !strings.Contains(err.Error(), "incompatible with the full-screen picker") {
-				t.Errorf("Select() err = %v, want full-screen compatibility error wrapping %v", err, modeErr)
+				t.Errorf("SelectHosted() err = %v, want full-screen compatibility error wrapping %v", err, modeErr)
 			}
 			if tc.restoreErr != nil && !errors.Is(err, tc.restoreErr) {
-				t.Errorf("Select() err = %v, want it to include %v", err, tc.restoreErr)
+				t.Errorf("SelectHosted() err = %v, want it to include %v", err, tc.restoreErr)
 			}
 			if got.ID != 0 || session.rawCalls != 1 || session.modeCalls != 1 || session.restoreCalls != 1 {
-				t.Errorf("Select() = ID %d with raw/mode/restore calls %d/%d/%d, want no selection and one call each", got.ID, session.rawCalls, session.modeCalls, session.restoreCalls)
+				t.Errorf("SelectHosted() = ID %d with raw/mode/restore calls %d/%d/%d, want no selection and one call each", got.ID, session.rawCalls, session.modeCalls, session.restoreCalls)
 			}
 			if out := session.output.String(); out != "" {
 				t.Errorf("unexpected output despite rejected full-screen mode: %q", out)
@@ -637,9 +615,9 @@ func (s *rejectingFullScreenSession) EnableFullScreenOutput() error {
 
 func TestSelectRejectsANSIIncapableTerminal(t *testing.T) {
 	session := newFakeSession("", 100, 24, false)
-	_, err := Select(session, []model.SSHConnection{{ID: 1, Name: "one"}})
+	_, err := SelectHosted(context.Background(), session, []model.SSHConnection{{ID: 1, Name: "one"}})
 	if err == nil || !strings.Contains(err.Error(), "does not support ANSI") {
-		t.Fatalf("Select() err = %v, want 'does not support ANSI'", err)
+		t.Fatalf("SelectHosted() err = %v, want 'does not support ANSI'", err)
 	}
 	if session.restoreCalls != 1 {
 		t.Fatalf("Restore called %d times, want 1", session.restoreCalls)
@@ -672,7 +650,7 @@ func TestSelectRedrawsOnResizeWithoutInput(t *testing.T) {
 	var got model.SSHConnection
 	var err error
 	go func() {
-		got, err = Select(session, []model.SSHConnection{{ID: 1, Name: "one"}, {ID: 2, Name: "two"}})
+		got, err = SelectHosted(context.Background(), session, []model.SSHConnection{{ID: 1, Name: "one"}, {ID: 2, Name: "two"}})
 		close(done)
 	}()
 	waitFor(t, func() bool { return strings.Contains(session.output.String(), "warden xssh") })
@@ -685,7 +663,7 @@ func TestSelectRedrawsOnResizeWithoutInput(t *testing.T) {
 		t.Fatal("Select did not return after Enter")
 	}
 	if err != nil || got.ID != 1 {
-		t.Fatalf("Select() = %#v, %v; want ID 1, nil", got, err)
+		t.Fatalf("SelectHosted() = %#v, %v; want ID 1, nil", got, err)
 	}
 	if session.rawCalls != 1 || session.restoreCalls != 1 {
 		t.Fatalf("raw/restore = %d/%d, want 1/1", session.rawCalls, session.restoreCalls)
@@ -714,7 +692,7 @@ func TestSelectKeepsReadingAfterUnsupportedResize(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() {
-		_, err := Select(session, []model.SSHConnection{{ID: 1, Name: "one"}})
+		_, err := SelectHosted(context.Background(), session, []model.SSHConnection{{ID: 1, Name: "one"}})
 		done <- err
 	}()
 	waitFor(t, func() bool { return strings.Contains(session.output.String(), "warden xssh") })
@@ -754,9 +732,9 @@ func TestSelectDecodesSplitArrowSequence(t *testing.T) {
 		resize: make(chan struct{}),
 		ansi:   true,
 	}
-	got, err := Select(session, []model.SSHConnection{{ID: 1, Name: "one"}, {ID: 2, Name: "two"}})
+	got, err := SelectHosted(context.Background(), session, []model.SSHConnection{{ID: 1, Name: "one"}, {ID: 2, Name: "two"}})
 	if err != nil || got.ID != 2 {
-		t.Fatalf("Select() = %#v, %v; want ID 2, nil", got, err)
+		t.Fatalf("SelectHosted() = %#v, %v; want ID 2, nil", got, err)
 	}
 	if session.restoreCalls != 1 {
 		t.Fatalf("Restore called %d times, want 1", session.restoreCalls)
@@ -775,9 +753,9 @@ func TestSelectDecodesSplitUpArrow(t *testing.T) {
 		resize: make(chan struct{}),
 		ansi:   true,
 	}
-	got, err := Select(session, []model.SSHConnection{{ID: 1, Name: "one"}, {ID: 2, Name: "two"}})
+	got, err := SelectHosted(context.Background(), session, []model.SSHConnection{{ID: 1, Name: "one"}, {ID: 2, Name: "two"}})
 	if err != nil || got.ID != 1 {
-		t.Fatalf("Select() = %#v, %v; want ID 1, nil", got, err)
+		t.Fatalf("SelectHosted() = %#v, %v; want ID 1, nil", got, err)
 	}
 }
 
@@ -793,9 +771,9 @@ func TestSelectBareESCBeforeEnterCancels(t *testing.T) {
 		resize: make(chan struct{}),
 		ansi:   true,
 	}
-	_, err := Select(session, []model.SSHConnection{{ID: 1, Name: "one"}})
+	_, err := SelectHosted(context.Background(), session, []model.SSHConnection{{ID: 1, Name: "one"}})
 	if err == nil || !strings.Contains(err.Error(), "selection aborted") {
-		t.Fatalf("Select() err = %v, want 'selection aborted'", err)
+		t.Fatalf("SelectHosted() err = %v, want 'selection aborted'", err)
 	}
 }
 
@@ -844,7 +822,7 @@ func TestSelectBareESCTimeoutLeavesNoReaderGoroutine(t *testing.T) {
 	done := make(chan struct{})
 	var err error
 	go func() {
-		_, err = Select(session, []model.SSHConnection{{ID: 1, Name: "one"}})
+		_, err = SelectHosted(context.Background(), session, []model.SSHConnection{{ID: 1, Name: "one"}})
 		close(done)
 	}()
 	waitFor(t, func() bool { return strings.Contains(session.output.String(), "warden xssh") })
@@ -858,7 +836,7 @@ func TestSelectBareESCTimeoutLeavesNoReaderGoroutine(t *testing.T) {
 		t.Fatal("Select did not return after bare ESC timeout")
 	}
 	if err == nil || !strings.Contains(err.Error(), "selection aborted") {
-		t.Fatalf("Select() err = %v, want 'selection aborted'", err)
+		t.Fatalf("SelectHosted() err = %v, want 'selection aborted'", err)
 	}
 	if session.restoreCalls != 1 {
 		t.Fatalf("Restore called %d times, want 1", session.restoreCalls)
@@ -980,7 +958,7 @@ func TestRenderNarrowListScrollsToSelected(t *testing.T) {
 func TestRenderDetailPagingReachesAllFields(t *testing.T) {
 	state := NewState([]model.SSHConnection{{ID: 1, Name: "prod", Host: "db.example.test"}})
 	first := pickerContent(state, 100, 8)
-	if !strings.Contains(first, "ID") {
+	if !strings.Contains(first, "Name") {
 		t.Fatalf("wide render missing first field: %q", first)
 	}
 	state = state.Apply(DecodedKey{Kind: KeyTab})
@@ -988,11 +966,11 @@ func TestRenderDetailPagingReachesAllFields(t *testing.T) {
 		state = state.Apply(DecodedKey{Kind: KeyDown})
 	}
 	out := pickerContent(state, 100, 8)
-	if !strings.Contains(out, "Updated at") {
+	if !strings.Contains(out, "Port") {
 		t.Fatalf("wide render cannot reach the last field: %q", out)
 	}
 	if !strings.Contains(out, "(not set)") {
-		t.Fatalf("wide render lost the timestamp marker: %q", out)
+		t.Fatalf("wide render lost the unset port marker: %q", out)
 	}
 }
 
@@ -1005,7 +983,7 @@ func TestRenderNarrowDetailPagingReachesAllFields(t *testing.T) {
 		state = state.Apply(DecodedKey{Kind: KeyDown})
 	}
 	out := pickerContent(state, 79, 8)
-	if !strings.Contains(out, "Updated at") {
+	if !strings.Contains(out, "Port") {
 		t.Fatalf("narrow render detail not paged to the last field: %q", out)
 	}
 }
@@ -1022,12 +1000,12 @@ func TestSelectReturnsRenderErrorOnFailingWriter(t *testing.T) {
 		resize: make(chan struct{}),
 		ansi:   true,
 	}
-	got, err := Select(session, []model.SSHConnection{{ID: 1, Name: "one"}})
+	got, err := SelectHosted(context.Background(), session, []model.SSHConnection{{ID: 1, Name: "one"}})
 	if err == nil || !strings.Contains(err.Error(), "render picker") {
-		t.Fatalf("Select() err = %v, want render failure", err)
+		t.Fatalf("SelectHosted() err = %v, want render failure", err)
 	}
 	if got.ID != 0 {
-		t.Fatalf("Select() returned a selection %#v despite render failure", got)
+		t.Fatalf("SelectHosted() returned a selection %#v despite render failure", got)
 	}
 	if session.restoreCalls != 1 {
 		t.Fatalf("Restore called %d times, want 1", session.restoreCalls)
@@ -1042,9 +1020,9 @@ func TestSelectReturnsRenderErrorOnKeyRender(t *testing.T) {
 	session.input = input
 	session.stdinReady = func(time.Duration) (bool, error) { return input.Len() > 0, nil }
 	session.output = &failingBuffer{lockedBuffer: &lockedBuffer{}, match: "second-host-only", err: errors.New("tty gone")}
-	_, err := Select(session, []model.SSHConnection{{ID: 1, Name: "one"}, {ID: 2, Name: "two", Host: "second-host-only"}})
+	_, err := SelectHosted(context.Background(), session, []model.SSHConnection{{ID: 1, Name: "one"}, {ID: 2, Name: "two", Host: "second-host-only"}})
 	if err == nil || !strings.Contains(err.Error(), "render picker") {
-		t.Fatalf("Select() err = %v, want render failure during key handling", err)
+		t.Fatalf("SelectHosted() err = %v, want render failure during key handling", err)
 	}
 }
 
@@ -1059,12 +1037,12 @@ func TestSelectReturnsLeaveAlternateScreenError(t *testing.T) {
 		resize: make(chan struct{}),
 		ansi:   true,
 	}
-	got, err := Select(session, []model.SSHConnection{{ID: 1, Name: "one"}})
+	got, err := SelectHosted(context.Background(), session, []model.SSHConnection{{ID: 1, Name: "one"}})
 	if err == nil || !strings.Contains(err.Error(), "leave alternate screen") {
-		t.Fatalf("Select() err = %v, want 'leave alternate screen' failure", err)
+		t.Fatalf("SelectHosted() err = %v, want 'leave alternate screen' failure", err)
 	}
 	if got.ID != 0 {
-		t.Fatalf("Select() returned a connection %#v despite cleanup failure", got)
+		t.Fatalf("SelectHosted() returned a connection %#v despite cleanup failure", got)
 	}
 }
 
@@ -1073,12 +1051,12 @@ func TestSelectReturnsLeaveAlternateScreenError(t *testing.T) {
 func TestSelectReturnsRestoreError(t *testing.T) {
 	session := newFakeSession("\r", 100, 24, true)
 	session.restoreErr = errors.New("terminal lost")
-	got, err := Select(session, []model.SSHConnection{{ID: 1, Name: "one"}})
+	got, err := SelectHosted(context.Background(), session, []model.SSHConnection{{ID: 1, Name: "one"}})
 	if err == nil || !strings.Contains(err.Error(), "restore picker raw mode") {
-		t.Fatalf("Select() err = %v, want 'restore picker raw mode' failure", err)
+		t.Fatalf("SelectHosted() err = %v, want 'restore picker raw mode' failure", err)
 	}
 	if got.ID != 0 {
-		t.Fatalf("Select() returned a connection %#v despite restore failure", got)
+		t.Fatalf("SelectHosted() returned a connection %#v despite restore failure", got)
 	}
 	if session.restoreCalls != 1 {
 		t.Fatalf("Restore called %d times, want 1", session.restoreCalls)

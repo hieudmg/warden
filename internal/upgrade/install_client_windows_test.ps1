@@ -10,9 +10,14 @@ function New-Item($ItemType, [switch] $Force, [string[]] $Path) {
     }
 }
 
-function Read-Host($Prompt) { 'https://fixture.invalid' }
+function Read-Host($Prompt) {
+    if ($env:WARDEN_TEST_INSTALLER_FORBID_PROMPT -eq '1') { throw 'unexpected address prompt' }
+    if ($Prompt -notmatch 'Wish SSH address') { throw "unexpected prompt: $Prompt" }
+    'fixture.invalid:2222'
+}
 
 function Invoke-WebRequest($Uri, $OutFile) {
+    [Console]::WriteLine("fixture download starting")
     $Contents = switch ($Uri) {
         'https://fixture.invalid/warden.exe' { 'verified installer binary' }
         'https://fixture.invalid/SHA256SUMS' { "$env:WARDEN_TEST_INSTALLER_HASH  warden.exe" }

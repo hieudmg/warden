@@ -47,13 +47,13 @@ func (m *Manager) shellOnProfileWithTimeout(ctx context.Context, profile string,
 
 	bundle, err := m.activeBundle(setupCtx, profile)
 	if err != nil {
-		reportBundleError(terminal.ch.Stderr(), "wish xssh", err)
+		reportBundleError(terminal.ch.Stderr(), "xssh", err)
 		return 1
 	}
 	trust := newHostTrust(clientssh.DefaultKnownHostsPath())
 	verify := interactiveHostVerifier(ctx, setupCtx, terminal, trust)
 	graph, err := clientssh.DialGraph(setupCtx, bundle, clientssh.DialOptions{
-		HostKeyCallback: verify, DisableAgent: true, MaxProxyResponseHeadBytes: 32 * 1024,
+		HostKeyCallback: verify, MaxProxyResponseHeadBytes: 32 * 1024,
 		HandshakeTimeout: timeout,
 	})
 	if err != nil {
@@ -75,7 +75,7 @@ func (m *Manager) shellOnProfileWithTimeout(ctx context.Context, profile string,
 		case errors.Is(err, context.DeadlineExceeded):
 			msg = "connection setup timed out"
 		}
-		fmt.Fprintf(terminal.ch.Stderr(), "wish xssh: %s\r\n", msg)
+		fmt.Fprintf(terminal.ch.Stderr(), "xssh: %s\r\n", msg)
 		return 1
 	}
 
@@ -94,7 +94,7 @@ func (m *Manager) shellOnProfileWithTimeout(ctx context.Context, profile string,
 		return true
 	})
 	if err != nil && ctx.Err() == nil {
-		fmt.Fprint(terminal.ch.Stderr(), "wish xssh: remote shell could not complete\r\n")
+		fmt.Fprint(terminal.ch.Stderr(), "xssh: remote shell could not complete\r\n")
 	}
 	return status
 }

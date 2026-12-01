@@ -3,34 +3,21 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
-	"warden/internal/client/api"
 	"warden/internal/model"
-	"warden/internal/server"
-	"warden/internal/server/audit"
-	"warden/internal/server/profiles"
 	"warden/internal/store"
 )
 
 func TestHTTPCLIProductionJourney(t *testing.T) {
-	var key [32]byte
-	if _, err := rand.Read(key[:]); err != nil {
-		t.Fatal(err)
-	}
-	s, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "fixture.db"), key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.RequestURI() != "/items?limit=2" {
 			t.Errorf("path=%s", r.URL.RequestURI())
@@ -65,30 +52,13 @@ func TestHTTPCLIProductionJourney(t *testing.T) {
 		fmt.Fprint(w, "upstream conflict\n")
 	}))
 	defer up.Close()
-	mux := http.NewServeMux()
-	profiles.New(s, audit.New(s)).Register(mux)
-	srv := httptest.NewServer(server.New("", mux).Handler())
-	defer srv.Close()
-	client := api.New(srv.URL, nil)
+	journey := startWishDataJourney(t, func(*store.Store, string) {})
 	token := "server-only"
-	created, err := client.CreateHTTP(context.Background(), model.HTTPConnectionRequest{Name: "service", Origin: up.URL, AuthType: "bearer", Credential: &token, Note: "operations"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	var created model.HTTPConnection
+	collection := strings.TrimSuffix(journey.url, "/settings/wish") + "/http-connections"
+	requestCLIAdmin(t, http.MethodPost, collection, model.HTTPConnectionRequest{Name: "service", Origin: up.URL, AuthType: "bearer", Credential: &token, Note: "operations"}, http.StatusCreated, &created)
 	if !created.HasCredential {
 		t.Fatal("secret presence")
-	}
-	home := t.TempDir()
-	env := func(k string) (string, bool) {
-		switch k {
-		case "HOME":
-			return home, true
-		case "WARDEN_CLIENT_API_BASE_URL":
-			return srv.URL, true
-		case "WARDEN_CLIENT_TIMEOUT":
-			return "5s", true
-		}
-		return "", false
 	}
 	for _, tc := range []struct {
 		args            []string
@@ -101,32 +71,21 @@ func TestHTTPCLIProductionJourney(t *testing.T) {
 		{[]string{"http", "PATCH", "service", "/items?limit=2", ""}, 0, "empty", ""},
 		{[]string{"http", "GET", "missing", "/items?limit=2"}, 1, "", "not found"},
 	} {
-		var out, diag bytes.Buffer
-		code := run(tc.args, &out, &diag, env)
-		if code != tc.code || out.String() != tc.out || (tc.diagnostic == "" && diag.Len() != 0) || (tc.diagnostic != "" && !strings.Contains(diag.String(), tc.diagnostic)) {
-			t.Fatalf("%v: code=%d out=%q diag=%q", tc.args, code, out.String(), diag.String())
+		code, out, diag := journey.invoke(t, nil, tc.args...)
+		if code != tc.code || string(out) != tc.out || (tc.diagnostic == "" && diag != "") || (tc.diagnostic != "" && !strings.Contains(diag, tc.diagnostic)) {
+			t.Fatalf("%v: code=%d out=%q diag=%q", tc.args, code, out, diag)
 		}
-		if strings.Contains(out.String()+diag.String(), token) {
+		if strings.Contains(string(out)+diag, token) {
 			t.Fatal("CLI secret leaked")
 		}
 	}
-	if err := client.SetHTTPArchived(context.Background(), created.ID, true); err != nil {
-		t.Fatal(err)
-	}
-	var out, diag bytes.Buffer
-	if code := run([]string{"http", "GET", "service", "/items?limit=2"}, &out, &diag, env); code != 1 || !strings.Contains(diag.String(), "not found") {
-		t.Fatalf("archive code=%d %q", code, diag.String())
+	requestCLIAdmin(t, http.MethodPut, fmt.Sprintf("%s/%d/archive", collection, created.ID), map[string]bool{"archived": true}, http.StatusOK, nil)
+	if code, _, diag := journey.invoke(t, nil, "http", "GET", "service", "/items?limit=2"); code != 1 || !strings.Contains(diag, "not found") {
+		t.Fatalf("archive code=%d %q", code, diag)
 	}
 }
 
 func TestHTTPCLIAllAuthenticationModesPreserveAndRotate(t *testing.T) {
-	ctx := context.Background()
-	var key [32]byte
-	s, err := store.Open(ctx, filepath.Join(t.TempDir(), "fixture.db"), key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
 	var calls atomic.Int32
 	received := make(chan http.Header, 6)
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -135,21 +94,8 @@ func TestHTTPCLIAllAuthenticationModesPreserveAndRotate(t *testing.T) {
 		fmt.Fprint(w, "ok")
 	}))
 	defer up.Close()
-	mux := http.NewServeMux()
-	profiles.New(s, audit.New(s)).Register(mux)
-	srv := httptest.NewServer(server.New("", mux).Handler())
-	defer srv.Close()
-	client := api.New(srv.URL, nil)
-	home := t.TempDir()
-	env := func(k string) (string, bool) {
-		switch k {
-		case "HOME":
-			return home, true
-		case "WARDEN_CLIENT_API_BASE_URL":
-			return srv.URL, true
-		}
-		return "", false
-	}
+	journey := startWishDataJourney(t, func(*store.Store, string) {})
+	collection := strings.TrimSuffix(journey.url, "/settings/wish") + "/http-connections"
 	for _, mode := range []string{"bearer", "x_api_key", "basic"} {
 		t.Run(mode, func(t *testing.T) {
 			secret, user, password := "initial-token", "initial-user", "initial-password"
@@ -160,22 +106,18 @@ func TestHTTPCLIAllAuthenticationModesPreserveAndRotate(t *testing.T) {
 			} else {
 				req.Credential = &secret
 			}
-			p, err := client.CreateHTTP(ctx, req)
-			if err != nil {
-				t.Fatal(err)
-			}
+			var p model.HTTPConnection
+			requestCLIAdmin(t, http.MethodPost, collection, req, http.StatusCreated, &p)
+			resource := fmt.Sprintf("%s/%d", collection, p.ID)
 			req.Credential = nil
 			req.Username = nil
 			req.Password = nil
 			req.Note = "metadata edit"
-			if _, err := client.UpdateHTTP(ctx, p.ID, req); err != nil {
-				t.Fatal(err)
-			}
+			requestCLIAdmin(t, http.MethodPut, resource, req, http.StatusOK, nil)
 			invoke := func() {
 				t.Helper()
-				var out, diag bytes.Buffer
-				if code := run([]string{"http", "GET", mode, "/auth"}, &out, &diag, env); code != 0 || out.String() != "ok" {
-					t.Fatalf("CLI=%d %q %q", code, out.String(), diag.String())
+				if code, out, diag := journey.invoke(t, nil, "http", "GET", mode, "/auth"); code != 0 || string(out) != "ok" {
+					t.Fatalf("CLI=%d %q %q", code, out, diag)
 				}
 				headers := <-received
 				switch mode {
@@ -203,9 +145,7 @@ func TestHTTPCLIAllAuthenticationModesPreserveAndRotate(t *testing.T) {
 			} else {
 				req.Credential = &secret
 			}
-			if _, err := client.UpdateHTTP(ctx, p.ID, req); err != nil {
-				t.Fatal(err)
-			}
+			requestCLIAdmin(t, http.MethodPut, resource, req, http.StatusOK, nil)
 			invoke()
 			req.Credential = nil
 			req.Username = nil
@@ -215,13 +155,10 @@ func TestHTTPCLIAllAuthenticationModesPreserveAndRotate(t *testing.T) {
 			} else {
 				req.AuthType = "basic"
 			}
-			if _, err := client.UpdateHTTP(ctx, p.ID, req); err != nil {
-				t.Fatal(err)
-			}
+			requestCLIAdmin(t, http.MethodPut, resource, req, http.StatusOK, nil)
 			before := calls.Load()
-			var out, diag bytes.Buffer
-			if code := run([]string{"http", "GET", mode, "/auth"}, &out, &diag, env); code != 1 || !strings.Contains(diag.String(), "credentials are incomplete") || calls.Load() != before {
-				t.Fatalf("auth switch reused old credentials: %d %q", code, diag.String())
+			if code, _, diag := journey.invoke(t, nil, "http", "GET", mode, "/auth"); code != 1 || !strings.Contains(diag, "credentials are incomplete") || calls.Load() != before {
+				t.Fatalf("auth switch reused old credentials: %d %q", code, diag)
 			}
 		})
 	}
@@ -247,51 +184,62 @@ func TestHTTPCLIHelpAndUsageOffline(t *testing.T) {
 }
 
 func TestHTTPConfigSearchProductionMetadata(t *testing.T) {
-	var key [32]byte
-	s, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "fixture.db"), key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-	for _, p := range []model.HTTPProfile{{Name: "api-prod", Origin: "http://localhost:9000", AuthType: "x_api_key", Credential: []byte("unsearchable-secret"), Note: "operations\x1b[31m"}, {Name: "api-archived", Origin: "https://example.test", AuthType: "basic"}} {
-		p, err = s.CreateHTTP(context.Background(), p)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if p.Name == "api-archived" {
-			if err := s.SetHTTPArchived(context.Background(), p.ID, true); err != nil {
+	journey := startWishDataJourney(t, func(s *store.Store, _ string) {
+		for _, p := range []model.HTTPProfile{{Name: "api-prod", Origin: "http://localhost:9000", AuthType: "x_api_key", Credential: []byte("unsearchable-secret"), Note: "operations\x1b[31m"}, {Name: "api-archived", Origin: "https://example.test", AuthType: "basic"}} {
+			p, err := s.CreateHTTP(context.Background(), p)
+			if err != nil {
 				t.Fatal(err)
 			}
+			if p.Name == "api-archived" {
+				if err := s.SetHTTPArchived(context.Background(), p.ID, true); err != nil {
+					t.Fatal(err)
+				}
+			}
 		}
-	}
-	mux := http.NewServeMux()
-	profiles.New(s, audit.New(s)).Register(mux)
-	srv := httptest.NewServer(server.New("", mux).Handler())
-	defer srv.Close()
-	home := t.TempDir()
-	env := func(k string) (string, bool) {
-		switch k {
-		case "HOME":
-			return home, true
-		case "WARDEN_CLIENT_API_BASE_URL":
-			return srv.URL, true
-		}
-		return "", false
-	}
+	})
 	for _, query := range []string{"api", "localhost", "unsearchable-secret"} {
-		var out, diag bytes.Buffer
-		code := run([]string{"-n", "config", "search", query}, &out, &diag, env)
+		code, payload, diag := journey.invoke(t, nil, "-n", "config", "search", query)
+		out := string(payload)
 		if code != 0 {
-			t.Fatal(code, diag.String())
+			t.Fatal(code, diag)
 		}
 		if query == "unsearchable-secret" {
-			if out.String() != "No matching connections.\n" {
-				t.Fatal(out.String())
+			if out != "No matching connections.\n" {
+				t.Fatal(out)
 			}
 			continue
 		}
-		if !strings.Contains(out.String(), "HTTP\n- api-prod — http://localhost:9000 — Note: operations") || strings.Contains(out.String(), "api-archived") || strings.Contains(out.String(), "\x1b") || strings.Contains(out.String(), "unsearchable-secret") {
-			t.Fatalf("search=%q", out.String())
+		if !strings.Contains(out, "HTTP\n- api-prod — http://localhost:9000 — Note: operations") || strings.Contains(out, "api-archived") || strings.Contains(out, "\x1b") || strings.Contains(out, "unsearchable-secret") {
+			t.Fatalf("search=%q", out)
+		}
+	}
+}
+
+func requestCLIAdmin(t *testing.T, method, url string, payload any, status int, out any) {
+	t.Helper()
+	body, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	r, err := http.NewRequestWithContext(ctx, method, url, bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != status {
+		b, _ := io.ReadAll(resp.Body)
+		t.Fatalf("%s %s: status=%d want=%d body=%q", method, url, resp.StatusCode, status, b)
+	}
+	if out != nil {
+		if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+			t.Fatal(err)
 		}
 	}
 }

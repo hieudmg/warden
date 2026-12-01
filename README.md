@@ -2,37 +2,38 @@
 
 Warden is a cross-platform CLI and Linux server for personal development aid.
 It keeps SSH, MySQL/MariaDB and HTTP connection profiles in one place, lets you
-run development operations through them, and records agent change reports.
+run development operations through the Hub’s Wish SSH listener.
 
 > **Vibe-coded software:** Warden is a personal aid while developing. Treat it
 > as experimental software, review its behavior, and do not assume it is
 > production-hardened.
 
 Warden is designed for a private tailnet. The server has no application
-authentication; anyone who can reach it can manage profiles and retrieve
-transport credentials. Read [Security](docs/security.md) before exposing it.
+authentication for its web UI/API; keep it behind an authenticating reverse
+proxy and restrict direct access. Read [Security](docs/security.md) before exposing it.
 
 ## Install
 
 Installers download and SHA-256-verify assets from the latest GitHub release.
-They ask for configuration and can be rerun to update an existing installation.
-Client timeout, server database, and master key are preserved on update; client
-endpoint is updated from the prompt.
+On a fresh client install, enter the Hub’s **Wish SSH host:port**, not its web
+URL. Client installers never rewrite an existing config. The server installer
+preserves the database and master key when rerun.
 
 ### Linux client
 
-User-scope install; no `sudo` required:
+User-scope install; no `sudo` required. If a client config already exists,
+the installer requires Python 3 (`python3` on PATH) to validate it before
+downloading or replacing the binary.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/hieudmg/warden/main/scripts/install-client.sh \
   | bash
 ```
 
-Prompts for server endpoint. Defaults:
+Default paths:
 
 - Binary: `~/.local/bin/warden`
 - Config: `~/.config/warden/client.json`
-- Endpoint: `http://127.0.0.1:8080`
 
 ### Windows client
 
@@ -45,11 +46,10 @@ Invoke-WebRequest `
 powershell -ExecutionPolicy Bypass -File "$env:TEMP\warden-install-client.ps1"
 ```
 
-Prompts for server endpoint. Defaults:
+Default paths:
 
 - Binary: `%LOCALAPPDATA%\Warden\warden.exe`
 - Config: `%APPDATA%\warden\client.json`
-- Endpoint: `http://127.0.0.1:8080`
 
 ### Linux server
 
@@ -81,140 +81,46 @@ warden-server upgrade
 
 Each command downloads the latest released binary for the current platform,
 verifies it against the release `SHA256SUMS`, and replaces only its own
-executable. Client config, cached credentials, server config, the database,
+executable. Client config, server config, the database,
 the master key, and the service unit are left untouched.
 
 `warden-server upgrade` does not restart the service. It prints the manual
 user-scope and system-scope systemd restart commands, which are also listed in
 [Deployment](docs/deployment.md).
 
-## Configuration
+## Quick start
 
-Client only needs server endpoint:
+1. In Warden Hub, open **Settings → Wish**, enroll a dedicated SSH public
+   key, and enable the listener. Get its reachable address and verify its host
+   key with the administrator. Add the verified key to your `known_hosts`.
+2. Install native OpenSSH on the caller. Save the Wish listener address in
+   [client.json](docs/configuration.md#client), or set `WARDEN_WISH_ADDR`.
 
-```json
-{
-  "api_base_url": "http://127.0.0.1:8080",
-  "timeout": "30s"
-}
-```
+   ```json
+   {"wish_addr": "warden.example:2222"}
+   ```
 
-Server installer creates:
-
-```text
-~/.warden/
-├── server.json
-├── warden.db
-├── master.key
-├── warden-server
-└── warden-server.service
-```
-
-See [Configuration](docs/configuration.md) for file paths, environment
-variables, and complete server settings.
-
-## Usage
+3. Use an exact saved profile name. SSH-backed operations also require
+   the Hub to trust the target and any jump hosts.
 
 ```bash
-# Run command over SSH.
-warden ssh <connection> "uname -a"
-
-# Run SQL against default or selected database.
-warden db <connection> "SELECT 1"
-warden db <connection>/<database> "SELECT 1"
-
-# Force machine-readable output (auto-detected from stdout by default).
-warden -n db <connection> "SELECT 1"
-warden -i db <connection> "SELECT 1"
-
-# Send an HTTP request through the server using stored credentials.
+warden -n config search "production"
+warden ssh prod "uname -a"
+warden xssh
+warden -n db reporting/audit "SELECT 1"
 warden http GET service '/v1/items?limit=10'
 warden http POST service /v1/items '{"name":"item"}'
-
-# Search connection names, hosts/origins, and database names.
-warden config search "production"
-
-# Search active profiles through an enrolled Wish listener (no Hub HTTP API).
-warden -n wish config search "production"
-
-# Record an immutable development report.
-warden report create <project> \
-  --title "deployed" \
-  --summary "v2 shipped" \
-  --agent-model gpt-5.4
-
-# Interactive SSH picker.
-warden xssh
-
-# Copy through Wish with native rsync on the caller and target.
-warden wish cp ./release.tar prod:/srv/releases/
-
-# Legacy copy (uses SFTP by default).
 warden cp ./release.tar prod:/srv/releases/
-
-# Watch selected target loopback ports through Wish; target credentials stay on the Hub.
-warden wish port-watch prod 3000,5000-5010
-
-# Legacy local watch (Linux target with ss required).
-warden port-watch prod 3000,5000-6000,9999-12222
-
-# Upgrade a binary in place from the latest release.
-warden upgrade
-warden-server upgrade
+warden port-watch prod 3000,5000-5010
 ```
 
-`port-watch` opens a full-screen view on an ANSI-capable terminal, with **Host
-process name**, **Host port**, and **Client URL** columns sorted by port number.
-The process name is best effort: `—` means the remote `ss` did not provide a
-usable name without elevated privileges. If multiple names are visible for a
-port, the view shows the first in lexical order.
+Install native rsync on the caller and target for `cp`; `port-watch` needs
+`ss` on the Linux target and noninteractive caller authentication. Run
+`warden --help` or `warden <command> --help` offline for details.
 
-Successful local binds show a clickable HTTP URL. Closed ports stay gray in
-the table until the session ends and reuse their row if they reopen. Local
-address conflicts are yellow; other bind errors are red. Bind failures are
-retried automatically and show no link. Both ends of the forward use IPv4
-loopback, so a service listening only on a remote non-loopback address may be
-listed but unreachable. Use the appropriate client for non-HTTP services.
-
-Use Up/Down to scroll one row, Left/Right to jump to the top/end, and `q` or Ctrl-C to quit.
-Redirected output keeps the plain-text forwarding/closure log without terminal
-escape sequences. [Wish port-watch](docs/cli.md#watch-tcp-ports-through-wish)
-uses the same view but relays only Hub-observed, in-range IPv4 loopback or
-wildcard listeners. It requires native OpenSSH on the caller and `ss` on the
-Linux target.
-
-### Copy backends
-
-`warden cp` defaults to SFTP. Use `--backend=sftp` to select it explicitly.
-`warden cp --backend=rsync ./assets prod:/srv/assets` opts into rsync for a
-**directory** upload or download. If the source is a regular file, Warden uses
-SFTP directly, including for an explicit destination filename. Rsync is not
-available for remote-to-remote copies, and a failed rsync attempt is never
-retried with SFTP.
-
-Warden embeds the Go rsync client; no local `rsync` executable, WSL, or Cygwin
-is required. The SSH host must provide stock `rsync` on `PATH`, a POSIX shell,
-and SFTP metadata access to the same filesystem as the shell. Warden uses its
-normal SSH host-key verification and gives each rsync-selected copy its own
-SSH transport, so cancellation does not disconnect other operations.
-Directory preflight rejects symlinks, special-file sources, and unsafe
-paths. Uploads reject nested directory names that are not valid UTF-8, and
-Windows downloads reject case-colliding sibling names and unsafe aliases.
-Preflight does not protect against concurrent changes to either tree.
-
-Opt-in rsync does not delete unrelated entries or write file data in place,
-but it is not a directory-wide transaction. In particular:
-
-- During a directory merge, a source subdirectory can replace an existing
-  destination file, even without `--delete`. A directory source cannot use an
-  existing file as its destination operand.
-- An upload can report success even if rsync could not open and copy one of the
-  source files. Verify the result when completeness matters.
-- A download can fail while setting permissions **after** replacing an existing
-  file. The old file is already gone; the replacement has complete, verified
-  data but may have the wrong permissions.
-
-Use SFTP when these differences are unacceptable.
+Upgrading from 0.39.0 or earlier? Read the
+[CLI migration guide](docs/cli-migration.md) before replacing the binaries.
+There is no HTTP fallback.
 
 ### HTTP connections
 
@@ -234,13 +140,14 @@ Requests run on the Warden server, not the client. Both HTTP and HTTPS and any
 configured host (including private/loopback hosts) are allowed. **HTTP is
 unencrypted and exposes credentials and data to interception or modification.**
 HTTPS certificates are verified and redirects are not followed. This capability
-does not add application authentication: every peer that can reach Warden is
-trusted to configure destinations and use the stored credentials.
+does not add web application authentication. Web administrators can configure
+destinations; any enrolled Wish key can use any active profile.
 
 ### Migrate data to another server
 
 The Warden Hub web view exports and imports every managed record: SSH, database
-and HTTP connections, groups, key pairs, projects, reports, and connection notes.
+and HTTP connections, groups, key pairs, and connection notes. It also preserves
+legacy Project and Report records even though they no longer have a dedicated UI.
 
 1. On the source server, open Warden Hub and choose **Export data**.
 2. Transfer the downloaded `warden-data.json` file securely.
@@ -277,6 +184,7 @@ artifacts, Windows builds, and test details.
 
 - [Configuration](docs/configuration.md)
 - [CLI guide](docs/cli.md)
+- [CLI migration](docs/cli-migration.md)
 - [Deployment](docs/deployment.md)
 - [Security](docs/security.md)
 - [Development](docs/development.md)

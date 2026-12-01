@@ -129,26 +129,6 @@ func (r *Resolver) resolveJumps(ctx context.Context, ownerID int64, jumpJSON str
 	return nil
 }
 
-// ResolveDBBundle returns the DB profile credentials plus, when the profile
-// references an SSH connection, the complete resolved SSH bundle used to
-// tunnel to the selected database. An omitted selector uses the profile's
-// default database.
-func (r *Resolver) ResolveDBBundle(ctx context.Context, id int64, databaseName ...string) (model.DBBundle, error) {
-	if len(databaseName) > 1 {
-		return model.DBBundle{}, fmt.Errorf("%w: at most one database selector is allowed", store.ErrValidation)
-	}
-	selector := ""
-	if len(databaseName) == 1 {
-		selector = databaseName[0]
-	}
-
-	db, err := r.store.GetDB(ctx, id)
-	if err != nil {
-		return model.DBBundle{}, err
-	}
-	return r.resolveDBProfile(ctx, db, selector)
-}
-
 // ResolveDBBundleByName resolves a Wish request against the exact active name.
 func (r *Resolver) ResolveDBBundleByName(ctx context.Context, name, selector string) (model.DBBundle, error) {
 	db, err := r.store.GetActiveDBByName(ctx, name)

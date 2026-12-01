@@ -3,6 +3,7 @@
 # Install or update the Linux Warden client from the latest GitHub release.
 #
 # Usage: bash scripts/install-client.sh
+# Requires Python 3 (python3 on PATH) when an existing config must be checked.
 
 set -euo pipefail
 
@@ -14,7 +15,12 @@ INSTALL_DIR="${WARDEN_INSTALL_DIR:-$HOME_DIR/.local/bin}"
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME_DIR/.config}/warden"
 CONFIG_FILE="${WARDEN_CLIENT_CONFIG:-${WARDEN_CLIENT_CONFIG_FILE:-$CONFIG_DIR/client.json}}"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/warden-client-install.XXXXXX")"
-trap 'rm -rf "$WORK"' EXIT
+CONFIG_TEMP=""
+cleanup() {
+  [ -z "$CONFIG_TEMP" ] || rm -f -- "$CONFIG_TEMP"
+  rm -rf -- "$WORK"
+}
+trap cleanup EXIT
 
 fail() {
   printf 'ERROR: %s\n' "$*" >&2
@@ -23,11 +29,6 @@ fail() {
 
 require_command() {
   command -v "$1" >/dev/null 2>&1 || fail "required command not found: $1"
-}
-
-json_value() {
-  local key=$1 file=$2
-  sed -nE "s/.*\"$key\"[[:space:]]*:[[:space:]]*\"([^\"]*)\".*$/\1/p" "$file" | head -n1
 }
 
 read_prompt() {
@@ -42,38 +43,97 @@ read_prompt() {
   fi
 }
 
-validate_endpoint() {
-  local value=$1 rest suffix
-  case "$value" in
-    http://*|https://*) ;;
-    *) fail "endpoint must start with http:// or https://" ;;
-  esac
-  case "$value" in
-    *'"'*|*'\\'*|*'?'*|*'#'*|*[$'\n\r\t ']* ) fail "endpoint contains unsupported whitespace or JSON characters" ;;
-  esac
-  rest="${value#*://}"
-  [ -n "$rest" ] || fail "endpoint host must not be empty"
-  case "$rest" in
-    */*) [ -n "${rest%%/*}" ] || fail "endpoint host must not be empty" ;;
-  esac
-  while [[ "$rest" == *%* ]]; do
-    suffix="${rest#*%}"
-    [[ "$suffix" =~ ^[0-9A-Fa-f]{2} ]] || fail "endpoint contains an invalid URL escape"
-    rest="${suffix:2}"
-  done
+valid_ipv6() {
+  local addr=$1 group='[0-9A-Fa-f]{1,4}' part octet
+  local -a groups octets
+  local count=0
+  if [[ "$addr" == *.* ]]; then
+    # An embedded IPv4 tail occupies exactly two hextets.
+    local tail="${addr##*:}"
+    [[ "$addr" == *:* && "$tail" =~ ^(0|[1-9][0-9]{0,2})(\.(0|[1-9][0-9]{0,2})){3}$ ]] || return 1
+    IFS=. read -r -a octets <<< "$tail"
+    for octet in "${octets[@]}"; do
+      (( 10#$octet <= 255 )) || return 1
+    done
+    addr="${addr%:*}:0:0"
+  fi
+  if [[ "$addr" == *::* ]]; then
+    for part in "${addr%%::*}" "${addr#*::}"; do
+      [ -z "$part" ] && continue
+      [[ "$part" =~ ^$group(:$group)*$ ]] || return 1
+      IFS=: read -r -a groups <<< "$part"
+      count=$((count + ${#groups[@]}))
+    done
+    (( count < 8 ))
+  else
+    [[ "$addr" =~ ^$group(:$group){7}$ ]]
+  fi
 }
 
-write_client_config() {
-  local endpoint=$1 timeout=${2:-30s} temp config_parent
-  config_parent="$(dirname "$CONFIG_FILE")"
-  if [ ! -d "$config_parent" ]; then
-    mkdir -p "$config_parent"
-    chmod 700 "$config_parent"
+validate_wish_addr() {
+  local value=$1 port
+  local word='[A-Za-z0-9_.][A-Za-z0-9_.-]*'
+  # Like the CLI's net.SplitHostPort, also allow brackets around a host word.
+  local bracketed_host="^\\[$word\\]:([0-9]+)$"
+  local ipv6="^\\[([0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*)(%$word)?\\]:([0-9]+)$"
+  if [[ "$value" =~ ^$word:([0-9]+)$ || "$value" =~ $bracketed_host ]]; then
+    port="${BASH_REMATCH[1]}"
+  elif [[ "$value" =~ $ipv6 ]]; then
+    local addr="${BASH_REMATCH[1]}"
+    port="${BASH_REMATCH[3]}"
+    valid_ipv6 "$addr" || fail 'invalid bracketed Wish IPv6 address'
+  else
+    fail 'enter the Wish SSH host:port (bracket IPv6), not the web URL'
   fi
-  temp="$WORK/client.json"
-  printf '{\n  "api_base_url": "%s",\n  "timeout": "%s"\n}\n' "$endpoint" "$timeout" > "$temp"
-  chmod 600 "$temp"
-  install -m 0600 "$temp" "$CONFIG_FILE"
+  port="${port#"${port%%[!0]*}"}"
+  [[ -n "$port" && "${#port}" -le 5 ]] && (( 10#$port <= 65535 )) ||
+    fail 'Wish port must be between 1 and 65535'
+}
+
+read_existing_wish_addr() {
+  # Read decoded keys, retaining duplicates so ambiguous files cannot pass.
+  python3 -I - "$1" <<'PYTHON'
+import json
+import sys
+
+
+class JSONObject(list):
+    pass
+
+
+try:
+    with open(sys.argv[1], encoding="utf-8") as config:
+        fields = json.load(config, object_pairs_hook=JSONObject)
+except (OSError, ValueError, RecursionError):
+    sys.exit(1)
+
+if not isinstance(fields, JSONObject):
+    sys.exit(1)
+
+fields = [(key.casefold(), value) for key, value in fields]
+if any(key in ("api_base_url", "timeout") for key, _ in fields):
+    sys.exit(2)
+
+if len(fields) != 1 or fields[0][0] != "wish_addr":
+    sys.exit(1)
+
+address = fields[0][1]
+# Bash would discard NUL in command substitution; never pass it through.
+if not isinstance(address, str) or any(ord(c) < 32 and c not in "\t\n\r\v\f" for c in address):
+    sys.exit(1)
+print(address.strip())
+PYTHON
+}
+
+write_new_client_config() {
+  local addr=$1 config_parent
+  config_parent="$(dirname -- "$CONFIG_FILE")"
+  (umask 077; mkdir -p -- "$config_parent")
+  CONFIG_TEMP="$(mktemp "$config_parent/.warden-client.XXXXXX")"
+  printf '{\n  "wish_addr": "%s"\n}\n' "$addr" > "$CONFIG_TEMP"
+  # A competing installer or a symlink must never be overwritten.
+  ln -T -- "$CONFIG_TEMP" "$CONFIG_FILE" ||
+    fail "cannot create $CONFIG_FILE without replacing it; inspect the existing path"
 }
 
 download_and_verify() {
@@ -93,27 +153,36 @@ require_command curl
 require_command sha256sum
 require_command install
 
-existing_endpoint=""
-if [ -f "$CONFIG_FILE" ]; then
-  existing_endpoint="$(json_value api_base_url "$CONFIG_FILE")"
+wish_addr=""
+if [ -L "$CONFIG_FILE" ]; then
+  fail "client config $CONFIG_FILE is a symbolic link; select the intended regular file explicitly"
+elif [ -e "$CONFIG_FILE" ]; then
+  [ -f "$CONFIG_FILE" ] && [ -r "$CONFIG_FILE" ] || fail "client config $CONFIG_FILE must be a readable regular file"
+  require_command python3
+  if saved_address="$(read_existing_wish_addr "$CONFIG_FILE")"; then
+    if ! (validate_wish_addr "$saved_address"); then
+      fail "invalid client config $CONFIG_FILE: correct wish_addr before updating"
+    fi
+  else
+    if [ "$?" -eq 2 ]; then
+      fail "client config $CONFIG_FILE uses retired HTTP settings: back it up, remove api_base_url and timeout, and keep or set wish_addr to the Hub's Wish SSH host:port, not the web URL"
+    fi
+    fail "invalid client config $CONFIG_FILE: expected a single JSON object containing only a string wish_addr"
+  fi
+else
+  printf 'Warden Wish SSH address (host:port, not the web URL): '
+  read_prompt wish_addr || fail 'interactive Wish address prompt was cancelled'
+  validate_wish_addr "$wish_addr"
 fi
-default_endpoint="${existing_endpoint:-http://127.0.0.1:8080}"
-printf 'Warden API endpoint [%s]: ' "$default_endpoint"
-read_prompt endpoint || fail 'interactive endpoint prompt was cancelled'
-endpoint="${endpoint:-$default_endpoint}"
-validate_endpoint "$endpoint"
 
 download_and_verify "$ASSET" "$WORK/warden"
 mkdir -p "$INSTALL_DIR"
 chmod 755 "$INSTALL_DIR"
 install -m 0755 "$WORK/warden" "$INSTALL_DIR/warden"
 
-timeout="30s"
-if [ -f "$CONFIG_FILE" ]; then
-  timeout="$(json_value timeout "$CONFIG_FILE")"
-  timeout="${timeout:-30s}"
+if [ -n "$wish_addr" ]; then
+  write_new_client_config "$wish_addr"
 fi
-write_client_config "$endpoint" "$timeout"
 
 printf '\nWarden client installed/updated.\n'
 printf '  Binary: %s\n' "$INSTALL_DIR/warden"
@@ -121,8 +190,6 @@ printf '  Config: %s\n' "$CONFIG_FILE"
 printf '\nUser-scope setup:\n'
 printf '  export PATH="%s:$PATH"\n' "$INSTALL_DIR"
 printf '  export WARDEN_CLIENT_CONFIG="%s"\n' "$CONFIG_FILE"
-printf '\nLinux global-path setup (requires sudo):\n'
-printf '  sudo install -Dm755 "%s/warden" /usr/local/bin/warden\n' "$INSTALL_DIR"
-printf '  sudo install -Dm644 "%s" /etc/warden/client.json\n' "$CONFIG_FILE"
-printf '  export WARDEN_CLIENT_CONFIG=/etc/warden/client.json\n'
-printf '\nTo update, rerun this installer; existing client config is preserved except endpoint.\n'
+printf '\nBefore connecting, enroll a dedicated SSH key in Settings → Wish and pin the verified listener key.\n'
+printf 'Native OpenSSH must be on PATH. For copy, install native rsync on the caller and target.\n'
+printf 'To update, rerun this installer; existing client config is never rewritten.\n'

@@ -24,30 +24,35 @@ import (
 
 const wishPortWatchRelayDrainTimeout = 15 * time.Second
 
-func runWishPortWatch(args []string, stdout, stderr io.Writer, opts config.ClientOptions, mode outputMode) int {
-	const usage = "Usage: warden [-n|-i] wish port-watch <active-SSH-profile> <port-ranges>"
+func runPortWatch(args []string, stdout, stderr io.Writer, opts config.ClientOptions, mode outputMode) int {
+	const usage = "Usage: warden [-n|-i] port-watch <active-SSH-profile> <port-ranges>"
 	if len(args) == 1 && isFlagHelp(args[0]) {
+		printHelpAudience(stdout, "Watch forwarded ports in your terminal.\nTry: warden port-watch prod 3000,5000-5010\n", "Use an exact SSH profile; arrange interruption for this long-running command.\n")
 		fmt.Fprintln(stdout, usage)
 		fmt.Fprint(stdout, `Watch explicitly requested target TCP ports (example: 3000,5000-5010).
 Only Hub-observed IPv4 loopback or wildcard listeners are eligible. Each
 local forward binds 127.0.0.1 on the same port. Requires Linux ss on the
 target and native OpenSSH with noninteractive caller authentication.
 Target credentials remain on the Hub. Ctrl-C stops the watch.
+Use comma-separated ports and inclusive ranges (1-65535). In the terminal
+view, Up/Down scroll, Left/Right jump to the ends, and q quits. Redirected
+output uses a plain-text forwarding log.
 `)
 		return 0
 	}
-	if len(args) != 2 || !wishwire.ValidProfile(args[0]) || len(args[1]) > wishwire.MaxPortWatchRanges {
-		fmt.Fprintln(stderr, "wish port-watch:", usage)
+	args, positional := positionalArgs(args)
+	if !positional || len(args) != 2 || !wishwire.ValidProfile(args[0]) || len(args[1]) > wishwire.MaxPortWatchRanges {
+		fmt.Fprintln(stderr, "port-watch:", usage)
 		return 2
 	}
 	ranges, err := portwatch.ParsePortRanges(args[1])
 	if err != nil {
-		fmt.Fprintln(stderr, "wish port-watch:", err)
+		fmt.Fprintln(stderr, "port-watch:", err)
 		return 2
 	}
 	native, err := wishOpenSSHCommand(opts, true, false)
 	if err != nil {
-		fmt.Fprintln(stderr, "wish port-watch:", err)
+		fmt.Fprintln(stderr, "port-watch:", err)
 		return 1
 	}
 	// Independently authenticated relay processes must never prompt in a
@@ -61,7 +66,7 @@ Target credentials remain on the Hub. Ctrl-C stops the watch.
 			return openWishPortWatch(ctx, native, args[0], args[1], processes)
 		}, wishwire.MaxPortWatchStreams)
 	if err != nil {
-		fmt.Fprintln(stderr, "wish port-watch:", err)
+		fmt.Fprintln(stderr, "port-watch:", err)
 		return 1
 	}
 	return 0

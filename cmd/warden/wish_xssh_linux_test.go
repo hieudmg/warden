@@ -108,7 +108,7 @@ func TestWishXSSHNativePTY(t *testing.T) {
 		"WARDEN_WISH_CLIENT_KNOWN_HOSTS=" + pins, "WARDEN_WISH_CLIENT_KEY=" + callerKey, "TERM=xterm",
 		"WARDEN_CLIENT_CONFIG=/must-not-be-read"}
 	command := func(args ...string) *exec.Cmd {
-		return newWishProcess(ctx, clientBin, env, append([]string{"wish"}, args...)...)
+		return newWishProcess(ctx, clientBin, env, args...)
 	}
 	strict := func(profile string) (string, error) {
 		out, err := command("ssh", profile, "strict fixture").CombinedOutput()
@@ -126,7 +126,7 @@ func TestWishXSSHNativePTY(t *testing.T) {
 	}
 	unpinned := wishTestFile(t, callerHome, "unknown-wish", nil)
 	untrustedWish := startWishNativePTY(t, newWishProcess(ctx, clientBin,
-		append(env, "WARDEN_WISH_CLIENT_KNOWN_HOSTS="+unpinned), "wish", "xssh", "shell-profile"))
+		append(env, "WARDEN_WISH_CLIENT_KNOWN_HOSTS="+unpinned), "xssh", "shell-profile"))
 	untrustedWish.wait(t, 255)
 	if !strings.Contains(untrustedWish.output(), "Host key verification failed") || target.auth.Load() != 0 {
 		t.Fatalf("interactive caller failed to enforce its own Wish pin: %s", untrustedWish.output())

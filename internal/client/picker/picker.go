@@ -30,7 +30,6 @@ type State struct {
 	selected     int
 	focus        Focus
 	detailOffset int
-	hosted       bool
 }
 
 // NewState returns a State over conns with all connections matching the
@@ -99,7 +98,7 @@ func (s State) Apply(k DecodedKey) State {
 		}
 	case KeyDown:
 		if s.focus == FocusDetail {
-			if c, ok := s.Selected(); ok && s.detailOffset < len(s.fields(c))-1 {
+			if c, ok := s.Selected(); ok && s.detailOffset < len(connectionFields(c))-1 {
 				s.detailOffset++
 			}
 		} else if len(s.matches) > 0 && s.selected < len(s.matches)-1 {
@@ -107,13 +106,6 @@ func (s State) Apply(k DecodedKey) State {
 		}
 	}
 	return s
-}
-
-func (s State) fields(c model.SSHConnection) []Field {
-	if s.hosted {
-		return formatHostedConnection(c)
-	}
-	return FormatConnection(c)
 }
 
 // rebuild recomputes matches for the current query. A connection matches

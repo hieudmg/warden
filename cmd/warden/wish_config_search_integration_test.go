@@ -87,15 +87,6 @@ func TestWishConfigSearchLoopback(t *testing.T) {
 		"├── reporting/analytics — <invalid host>/analytics — SSH: prod — Note: displayonly\n" +
 		"└── reporting/other — <invalid host>/other — SSH: prod — Note: displayonly\n\n" +
 		"HTTP\n└── prod-service — https://api.*:8443 — Note: displayonly\n"
-	legacyConfig := wishTestFile(t, t.TempDir(), "legacy.json",
-		[]byte(fmt.Sprintf(`{"api_base_url":%q}`, strings.TrimSuffix(journey.url, "/api/v1/settings/wish"))))
-	for _, tt := range []struct{ flag, want string }{{"-n", bullets}, {"-i", tree}} {
-		code, out, stderr := journey.invoke(t, nil, "--config", legacyConfig, tt.flag, "config", "search", "prod analytcs")
-		if code != 0 || string(out) != tt.want || stderr != "" {
-			t.Fatalf("legacy parity %s: code=%d stdout=%q stderr=%q", tt.flag, code, out, stderr)
-		}
-	}
-
 	// Metadata must still be usable when profile ciphertext cannot decrypt.
 	// The listener's own SSH identity is unaffected.
 	db, err := sql.Open("sqlite", filepath.Join(journey.home, "warden.db"))
@@ -116,7 +107,7 @@ func TestWishConfigSearchLoopback(t *testing.T) {
 
 	assert := func(query, flag, want string) {
 		t.Helper()
-		args := []string{"wish", "config", "search", query}
+		args := []string{"config", "search", query}
 		if flag != "" {
 			args = append([]string{flag}, args...)
 		}
@@ -146,8 +137,9 @@ func TestWishConfigSearchLoopback(t *testing.T) {
 		}
 	}
 	configFile := wishTestFile(t, t.TempDir(), "client.json",
-		[]byte(fmt.Sprintf(`{"wish_addr":%q,"api_base_url":%q}`, journey.addr, trap.URL)))
-	code, out, stderr := configured.invoke(t, nil, "--config", configFile, "-n", "wish", "config", "search", "prod analytcs")
+		[]byte(fmt.Sprintf(`{"wish_addr":%q}`, journey.addr)))
+	configured.env = append(configured.env, "WARDEN_CLIENT_API_BASE_URL="+trap.URL, "WARDEN_CLIENT_TIMEOUT=invalid")
+	code, out, stderr := configured.invoke(t, nil, "--config", configFile, "-n", "config", "search", "prod analytcs")
 	if code != 0 || string(out) != bullets || stderr != "" || httpCalls.Load() != 0 {
 		t.Fatalf("explicit config: code=%d stdout=%q stderr=%q HTTP calls=%d", code, out, stderr, httpCalls.Load())
 	}
@@ -170,46 +162,46 @@ func TestWishConfigSearchLoopback(t *testing.T) {
 		err = session.Run("warden-wish-config-search-v1")
 		_ = session.Close()
 		var exited *ssh.ExitError
-		if !errors.As(err, &exited) || exited.ExitStatus() != 2 || stdout.Len() != 0 || stderr.String() != "wish config search: invalid request frame\n" {
+		if !errors.As(err, &exited) || exited.ExitStatus() != 2 || stdout.Len() != 0 || stderr.String() != "config search: invalid request frame\n" {
 			t.Fatalf("invalid search frame: %v, stdout=%q stderr=%q", err, &stdout, &stderr)
 		}
 	}
 	t.Run("metadata and work limits fail without partial output", func(t *testing.T) {
 		expectLimit := func(query, want string) {
 			t.Helper()
-			code, out, stderr := journey.invoke(t, nil, "wish", "config", "search", query)
+			code, out, stderr := journey.invoke(t, nil, "config", "search", query)
 			if code != 1 || len(out) != 0 || stderr != want {
 				t.Fatalf("code=%d stdout=%q stderr=%q; want %q", code, out, stderr, want)
 			}
 		}
 		mutate("UPDATE ssh_connections SET host=? WHERE name='prod'", strings.Repeat("x", 16<<10+1))
-		expectLimit("prod", "wish config search: active metadata exceeds search limits\n")
+		expectLimit("prod", "config search: active metadata exceeds search limits\n")
 		mutate("UPDATE ssh_connections SET host=? WHERE name='prod'", strings.Repeat("x", 16<<10))
 		mutate("UPDATE db_connections SET host=? WHERE name='reporting'", strings.Repeat("x", 16<<10))
-		expectLimit(strings.Repeat("x", 256), "wish config search: search exceeds work limit; try a shorter query\n")
+		expectLimit(strings.Repeat("x", 256), "config search: search exceeds work limit; try a shorter query\n")
 	})
 
 }
 
 func TestWishConfigSearchUsageAndConfig(t *testing.T) {
 	for _, args := range [][]string{
-		{"wish", "config", "list"}, {"wish", "config", "search"},
-		{"wish", "config", "search", " "}, {"wish", "config", "search", "one", "two"},
-		{"wish", "config", "search", strings.Repeat("x", 32<<10)},
+		{"config", "list"}, {"config", "search"},
+		{"config", "search", " "}, {"config", "search", "one", "two"},
+		{"config", "search", strings.Repeat("x", 32<<10)},
 	} {
 		var stdout, stderr bytes.Buffer
 		status := run(args, &stdout, &stderr, func(string) (string, bool) {
 			t.Error("invalid arguments must not load configuration")
 			return "", false
 		})
-		if status != 2 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "wish config search") {
-			t.Fatalf("%q: %d stdout=%q stderr=%q", args[0:3], status, &stdout, &stderr)
+		if status != 2 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "config search") {
+			t.Fatalf("%q: %d stdout=%q stderr=%q", args, status, &stdout, &stderr)
 		}
 	}
 
 	var stdout, stderr bytes.Buffer
-	file := wishTestFile(t, t.TempDir(), "client.json", []byte(`{"wish_addr":"bad-port","api_base_url":"https://unused.invalid"}`))
-	status := run([]string{"--config", file, "wish", "config", "search", "prod"}, &stdout, &stderr, emptyLookupEnv)
+	file := wishTestFile(t, t.TempDir(), "client.json", []byte(`{"wish_addr":"bad-port"}`))
+	status := run([]string{"--config", file, "config", "search", "prod"}, &stdout, &stderr, emptyLookupEnv)
 	if status != 1 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "wish_addr must be a hostname or IP address with port") {
 		t.Fatalf("config: %d stdout=%q stderr=%q", status, &stdout, &stderr)
 	}

@@ -4,7 +4,7 @@ import { useState } from "react"
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest"
 import { App, Notifications } from "./app"
 import { api } from "@/api/client"
-import type { SSHConnection, DBConnection, Group, KeyPairSummary, Project } from "./api/types"
+import type { SSHConnection, DBConnection, Group, KeyPairSummary } from "./api/types"
 
 vi.mock("@/api/client", () => ({
   api: {
@@ -12,8 +12,8 @@ vi.mock("@/api/client", () => ({
     listDB: vi.fn(),
     listHTTP: vi.fn(),
     listGroups: vi.fn(),
-    listProjects: vi.fn(),
     listKeyPairs: vi.fn(),
+    getWishSettings: vi.fn(),
     createSSH: vi.fn(),
     updateSSH: vi.fn(),
     deleteSSH: vi.fn(),
@@ -31,9 +31,6 @@ vi.mock("@/api/client", () => ({
     updateKeyPair: vi.fn(),
     deleteKeyPair: vi.fn(),
     keyPairDependents: vi.fn(),
-    listReports: vi.fn(),
-    createProject: vi.fn(),
-    createReport: vi.fn(),
     exportData: vi.fn(),
     importData: vi.fn(),
   },
@@ -80,10 +77,6 @@ function dbConnection(id: number): DBConnection {
   }
 }
 
-function project(id: number): Project {
-  return { id, name: `project-${id}` }
-}
-
 function group(id: number, name: string): Group {
   return {
     id,
@@ -114,21 +107,20 @@ beforeEach(() => {
   mockedAPI.listDB.mockReset().mockResolvedValue([dbConnection(1)])
   mockedAPI.listHTTP.mockReset().mockResolvedValue([])
   mockedAPI.listGroups.mockReset().mockResolvedValue([group(1, "prod")])
-  mockedAPI.listProjects.mockReset().mockResolvedValue([project(1)])
-  mockedAPI.listKeyPairs.mockReset().mockResolvedValue([keyPair(1)])
-  mockedAPI.listReports.mockReset().mockResolvedValue([])
-  mockedAPI.createProject.mockReset().mockResolvedValue({ id: 2, name: "project-2" })
-  mockedAPI.createReport.mockReset().mockResolvedValue({
-    id: 1,
-    project: "project-1",
-    title: "report",
-    summary: "summary",
-    agent_model: "gpt-4o",
-    created_at: "2026-08-24T00:00:00Z",
+  mockedAPI.getWishSettings.mockReset().mockResolvedValue({
+    enabled: false, port: 2222, address: "", listening: false, listener_error: "",
+    host_public_key: "", host_key_fingerprint: "", keys: [],
   })
+  mockedAPI.listKeyPairs.mockReset().mockResolvedValue([keyPair(1)])
 })
 
 describe("App", () => {
+  test("does not expose Projects and Reports", async () => {
+    render(<App />)
+    await screen.findByText("ssh-1")
+    expect(screen.queryByRole("tab", { name: /Projects|Reports/ })).not.toBeInTheDocument()
+  })
+
   test("normalizes root path to SSH route", async () => {
     render(<App />)
 
@@ -188,23 +180,22 @@ describe("App", () => {
     const dbTab = screen.getByRole("tab", { name: "Databases" })
     const groupsTab = screen.getByRole("tab", { name: "Groups" })
     const keyPairsTab = screen.getByRole("tab", { name: "Key Pairs" })
-    const projectsTab = screen.getByRole("tab", { name: "Projects & Reports" })
+    const settingsTab = screen.getByRole("tab", { name: "Settings" })
 
     expect(sshTab).toHaveAttribute("aria-selected", "true")
     expect(dbTab).toHaveAttribute("aria-selected", "false")
     expect(groupsTab).toHaveAttribute("aria-selected", "false")
     expect(keyPairsTab).toHaveAttribute("aria-selected", "false")
-    expect(projectsTab).toHaveAttribute("aria-selected", "false")
+    expect(settingsTab).toHaveAttribute("aria-selected", "false")
   })
 
-  test("loads all six list resources concurrently on mount", async () => {
+  test("loads all five list resources concurrently on mount", async () => {
     render(<App />)
 
     expect(mockedAPI.listSSH).toHaveBeenCalledTimes(1)
     expect(mockedAPI.listDB).toHaveBeenCalledTimes(1)
     expect(mockedAPI.listHTTP).toHaveBeenCalledTimes(1)
     expect(mockedAPI.listGroups).toHaveBeenCalledTimes(1)
-    expect(mockedAPI.listProjects).toHaveBeenCalledTimes(1)
     expect(mockedAPI.listKeyPairs).toHaveBeenCalledTimes(1)
   })
 
@@ -216,7 +207,7 @@ describe("App", () => {
     const dbTab = screen.getByRole("tab", { name: "Databases" })
     const groupsTab = screen.getByRole("tab", { name: "Groups" })
     const keyPairsTab = screen.getByRole("tab", { name: "Key Pairs" })
-    const projectsTab = screen.getByRole("tab", { name: "Projects & Reports" })
+    const settingsTab = screen.getByRole("tab", { name: "Settings" })
 
     await user.click(dbTab)
     expect(dbTab).toHaveAttribute("aria-selected", "true")
@@ -232,9 +223,9 @@ describe("App", () => {
     expect(keyPairsTab).toHaveAttribute("aria-selected", "true")
     expect(groupsTab).toHaveAttribute("aria-selected", "false")
 
-    await user.click(projectsTab)
-    expect(window.location.pathname).toBe("/projects")
-    expect(projectsTab).toHaveAttribute("aria-selected", "true")
+    await user.click(settingsTab)
+    expect(window.location.pathname).toBe("/settings")
+    expect(settingsTab).toHaveAttribute("aria-selected", "true")
     expect(keyPairsTab).toHaveAttribute("aria-selected", "false")
   })
 
@@ -246,7 +237,7 @@ describe("App", () => {
     const dbTab = screen.getByRole("tab", { name: "Databases" })
     const groupsTab = screen.getByRole("tab", { name: "Groups" })
     const keyPairsTab = screen.getByRole("tab", { name: "Key Pairs" })
-    const projectsTab = screen.getByRole("tab", { name: "Projects & Reports" })
+    const settingsTab = screen.getByRole("tab", { name: "Settings" })
 
     sshTab.focus()
     await user.keyboard("{ArrowRight}")
@@ -266,12 +257,12 @@ describe("App", () => {
     expect(groupsTab).toHaveAttribute("aria-selected", "false")
 
     await user.keyboard("{ArrowRight}")
-    expect(projectsTab).toHaveAttribute("aria-selected", "true")
     expect(keyPairsTab).toHaveAttribute("aria-selected", "false")
+    expect(settingsTab).toHaveAttribute("aria-selected", "true")
 
     await user.keyboard("{ArrowLeft}")
     expect(keyPairsTab).toHaveAttribute("aria-selected", "true")
-    expect(projectsTab).toHaveAttribute("aria-selected", "false")
+    expect(settingsTab).toHaveAttribute("aria-selected", "false")
 
     await user.keyboard("{ArrowLeft}")
     expect(groupsTab).toHaveAttribute("aria-selected", "true")
@@ -405,7 +396,6 @@ describe("Data transfer", () => {
       mockedAPI.listSSH,
       mockedAPI.listDB,
       mockedAPI.listGroups,
-      mockedAPI.listProjects,
       mockedAPI.listKeyPairs,
       mockedAPI.listHTTP,
     ]) {
@@ -437,7 +427,6 @@ describe("Data transfer", () => {
       mockedAPI.listSSH,
       mockedAPI.listDB,
       mockedAPI.listGroups,
-      mockedAPI.listProjects,
       mockedAPI.listKeyPairs,
       mockedAPI.listHTTP,
     ]) {

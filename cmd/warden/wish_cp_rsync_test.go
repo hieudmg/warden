@@ -11,6 +11,17 @@ import (
 	"warden/internal/wishwire"
 )
 
+func TestCPRemoteSyntaxTreatsWindowsDriveAsLocal(t *testing.T) {
+	for _, local := range []string{`C:\Users\caller\file.txt`, "D:/workspace/file.txt", "local/file.txt"} {
+		if isCPRemoteSyntax(local) {
+			t.Errorf("%q was classified as a remote profile", local)
+		}
+	}
+	if !isCPRemoteSyntax("production:/srv/file.txt") {
+		t.Fatal("profile operand was classified as local")
+	}
+}
+
 func TestWishCPRsyncSelectsConfiguredHost(t *testing.T) {
 	native := requireWishCPRsync(t)
 	// Capture OpenSSH argv without resolving any names or opening sockets.
@@ -22,9 +33,9 @@ exit 42`)
 	for _, host := range []string{"127.0.0.1", "wish.fixture.invalid", "::1", "fe80::1%test0", "rsync"} {
 		for _, download := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/download=%t", host, download), func(t *testing.T) {
-				args := []string{"wish", "cp", local, "profile:" + path}
+				args := []string{"cp", local, "profile:" + path}
 				if download {
-					args[2], args[3] = args[3], args[2]
+					args[1], args[2] = args[2], args[1]
 				}
 				code, stderr := invokeWishCPRsyncProbe(t, host, args)
 				if code == 0 {
@@ -70,7 +81,7 @@ func TestWishCPRsyncDownloadChecksLiteralBasename(t *testing.T) {
 					t.Setenv("WISH_TEST_SENT_FILE", file)
 					dest := filepath.Join(t.TempDir(), "dest")
 					remotePath := "folder/" + tc.requested
-					code, stderr := invokeWishCPRsyncProbe(t, "127.0.0.1", []string{"wish", "cp", "profile:" + remotePath, dest})
+					code, stderr := invokeWishCPRsyncProbe(t, "127.0.0.1", []string{"cp", "profile:" + remotePath, dest})
 					command, err := wishwire.CopyRsyncPath("profile", remotePath)
 					if err != nil || !strings.Contains(stderr, "rsync <--rsync-path="+command+">\n") {
 						t.Fatalf("download selector changed the framed path: %v: %s", err, stderr)

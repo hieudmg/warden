@@ -182,7 +182,7 @@ func TestManagerSaveFailureKeepsListenerSessionAndReleasesReplacement(t *testing
 	select {
 	case r := <-done:
 		var exit *ssh.ExitError
-		if !errors.As(r.err, &exit) || exit.ExitStatus() != 1 || string(r.output) != "wish ssh: connection not found\n" {
+		if !errors.As(r.err, &exit) || exit.ExitStatus() != 1 || string(r.output) != "ssh: connection not found\n" {
 			t.Fatalf("original live session did not survive: %q, %v", r.output, r.err)
 		}
 	case <-time.After(3 * time.Second):

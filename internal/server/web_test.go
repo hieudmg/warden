@@ -18,7 +18,7 @@ import (
 func apiStub() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects":
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/ssh-connections":
 			w.Header().Set("Content-Type", "application/json")
 			io.WriteString(w, `[{"id":1,"name":"demo"}]`)
 		default:
@@ -78,7 +78,7 @@ func TestServeUIServesIndexAtExplicitPath(t *testing.T) {
 }
 
 func TestServeUIServesIndexAtTopLevelRoutes(t *testing.T) {
-	for _, path := range []string{"/ssh", "/databases", "/http", "/groups", "/key-pairs", "/projects"} {
+	for _, path := range []string{"/ssh", "/databases", "/http", "/groups", "/key-pairs", "/settings"} {
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodGet, path, nil)
 		serveUIHandler().ServeHTTP(rec, req)
@@ -162,11 +162,11 @@ func TestServeUIHeadHasNoBody(t *testing.T) {
 
 func TestServeUIDelegatesAPIPaths(t *testing.T) {
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/projects", nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/ssh-connections", nil)
 	serveUIHandler().ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusOK {
-		t.Fatalf("GET /api/v1/projects status = %d, want 200", rec.Code)
+		t.Fatalf("GET /api/v1/ssh-connections status = %d, want 200", rec.Code)
 	}
 	if got := strings.TrimSpace(rec.Body.String()); got != `[{"id":1,"name":"demo"}]` {
 		t.Errorf("API body = %q, want stub response", got)
@@ -183,6 +183,8 @@ func TestServeUIRejectsTraversalDirectoriesAndMissingPaths(t *testing.T) {
 		{"/assets/", http.MethodGet},
 		{"/assets", http.MethodGet},
 		{"/does-not-exist", http.MethodGet},
+		{"/projects", http.MethodGet},
+		{"/reports", http.MethodGet},
 		{"/assets/missing.js", http.MethodGet},
 		{"/static/app.js", http.MethodGet},
 		{"/api/v1/nope", http.MethodGet},
@@ -238,14 +240,14 @@ func TestServeUIApiAndUIOnSameListener(t *testing.T) {
 		t.Errorf("GET / Cache-Control = %q, want no-store", cc)
 	}
 
-	apiResp, err := client.Get(base + "/api/v1/projects")
+	apiResp, err := client.Get(base + "/api/v1/ssh-connections")
 	if err != nil {
-		t.Fatalf("GET /api/v1/projects: %v", err)
+		t.Fatalf("GET /api/v1/ssh-connections: %v", err)
 	}
 	apiBody, _ := io.ReadAll(apiResp.Body)
 	apiResp.Body.Close()
 	if apiResp.StatusCode != http.StatusOK {
-		t.Errorf("GET /api/v1/projects status = %d, want 200", apiResp.StatusCode)
+		t.Errorf("GET /api/v1/ssh-connections status = %d, want 200", apiResp.StatusCode)
 	}
 	if !strings.Contains(string(apiBody), "demo") {
 		t.Errorf("API body = %q, want stub response", apiBody)
