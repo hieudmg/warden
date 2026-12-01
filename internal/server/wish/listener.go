@@ -22,13 +22,23 @@ const wishAuthTimeout = 15 * time.Second
 
 type connContextKey struct{}
 
+type callerSessionUse uint8
+
+const (
+	callerNoSession callerSessionUse = iota
+	callerOneSession
+	callerSharedSessions
+	callerDedicatedRelay
+)
+
 type callerConn struct {
 	net.Conn
 	owner        *listener
 	ctx          context.Context
 	cancel       context.CancelFunc
 	authDeadline time.Time
-	fingerprint  string // Written only after proof of key ownership; guarded by owner.mu.
+	fingerprint  string           // Written only after proof of key ownership; guarded by owner.mu.
+	sessionUse   callerSessionUse // Guarded by owner.mu; never reset on channel close.
 }
 
 // Charm's SSH server resets deadlines before each read and write. Keep the
@@ -55,10 +65,11 @@ type listener struct {
 	server      *charmssh.Server
 	authTimeout time.Duration
 
-	mu      sync.Mutex // Shared by accept, verified authentication and policy changes.
-	stopped bool
-	keys    map[string]bool
-	conns   map[*callerConn]struct{}
+	mu          sync.Mutex // Shared by accept, verified authentication and policy changes.
+	stopped     bool
+	keys        map[string]bool
+	conns       map[*callerConn]struct{}
+	portWatches map[wishwire.PortWatchID]*wishPortWatch
 }
 
 type executeFunc func(context.Context, string, string, io.Writer, io.Writer) int
@@ -194,13 +205,39 @@ func (l *listener) revoke(fp string) {
 	}
 }
 
+func (c *callerConn) admitSession() bool {
+	c.owner.mu.Lock()
+	defer c.owner.mu.Unlock()
+	switch c.sessionUse {
+	case callerDedicatedRelay:
+		return false
+	case callerNoSession:
+		c.sessionUse = callerOneSession
+	default:
+		c.sessionUse = callerSharedSessions
+	}
+	return true
+}
+
+// SSH channel close can't interrupt every blocked channel I/O operation.
+// Reserve a fresh transport permanently before any relay can close it.
+func (c *callerConn) dedicateToPortWatchRelay() bool {
+	c.owner.mu.Lock()
+	defer c.owner.mu.Unlock()
+	if c.sessionUse != callerOneSession {
+		return false
+	}
+	c.sessionUse = callerDedicatedRelay
+	return true
+}
+
 func sendWishExitStatus(ch ssh.Channel, status int) {
 	_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{uint32(status)}))
 }
 
 func serveSession(conn *callerConn, request ssh.NewChannel, execute executeFunc, shell shellFunc, data dataFunc) {
 	connCtx := conn.ctx
-	if connCtx.Err() != nil || len(request.ExtraData()) != 0 {
+	if connCtx.Err() != nil || len(request.ExtraData()) != 0 || !conn.admitSession() {
 		_ = request.Reject(ssh.Prohibited, "invalid Wish session")
 		return
 	}
@@ -231,6 +268,10 @@ func serveSession(conn *callerConn, request ssh.NewChannel, execute executeFunc,
 			interactive := pty != nil && shellErr == nil
 			framed := pty == nil && data != nil && isDataCommand(payload.Command)
 			if !(interactive || framed || pty == nil && err == nil && execute != nil) {
+				_ = req.Reply(false, nil)
+				return
+			}
+			if framed && wishwire.IsPortWatchRelay(payload.Command) && !conn.dedicateToPortWatchRelay() {
 				_ = req.Reply(false, nil)
 				return
 			}

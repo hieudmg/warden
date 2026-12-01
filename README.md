@@ -152,7 +152,10 @@ warden wish cp ./release.tar prod:/srv/releases/
 # Legacy copy (uses SFTP by default).
 warden cp ./release.tar prod:/srv/releases/
 
-# Watch and forward remote listeners (Linux target with ss required).
+# Watch selected target loopback ports through Wish; target credentials stay on the Hub.
+warden wish port-watch prod 3000,5000-5010
+
+# Legacy local watch (Linux target with ss required).
 warden port-watch prod 3000,5000-6000,9999-12222
 
 # Upgrade a binary in place from the latest release.
@@ -175,7 +178,10 @@ listed but unreachable. Use the appropriate client for non-HTTP services.
 
 Use Up/Down to scroll one row, Left/Right to jump to the top/end, and `q` or Ctrl-C to quit.
 Redirected output keeps the plain-text forwarding/closure log without terminal
-escape sequences.
+escape sequences. [Wish port-watch](docs/cli.md#watch-tcp-ports-through-wish)
+uses the same view but relays only Hub-observed, in-range IPv4 loopback or
+wildcard listeners. It requires native OpenSSH on the caller and `ss` on the
+Linux target.
 
 ### Copy backends
 

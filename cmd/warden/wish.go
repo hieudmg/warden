@@ -21,6 +21,9 @@ import (
 )
 
 func runWish(args []string, stdout, stderr io.Writer, opts config.ClientOptions, mode outputMode) int {
+	if len(args) > 0 && args[0] == "port-watch" {
+		return runWishPortWatch(args[1:], stdout, stderr, opts, mode)
+	}
 	if len(args) > 0 && args[0] == "cp" {
 		return runWishCP(args[1:], stdout, stderr, opts)
 	}
@@ -37,6 +40,7 @@ func runWish(args []string, stdout, stderr io.Writer, opts config.ClientOptions,
   warden wish ssh <connection> <command>
   warden wish xssh [connection]
   warden wish cp [--] <source> <destination>
+  warden [-n|-i] wish port-watch <active-SSH-profile> <port-ranges>
   warden [-n|-i] wish db <profile>[/database] "SQL"
   warden wish http [--content-type TYPE] METHOD CONNECTION PATH [BODY]
   warden [-n|-i] wish config search <query>`
@@ -65,8 +69,9 @@ and opens a shell on the target, not the Hub. Omit the connection to pick
 an active profile; Escape or Ctrl-C exits the picker. On Linux servers only
 wish xssh can approve an unknown target or jump host key. It saves approvals
 in ~/.warden-wish/approved_hosts, not the administrator's known_hosts.
-wish db, wish http, wish config search, and wish cp use no Hub shell or PTY.
+wish db, http, config search, cp, and port-watch use no Hub shell or PTY.
 wish cp needs native rsync on the caller and target, not the Hub.
+wish port-watch binds selected target TCP ports on caller loopback only.
 Run each with --help for details.
 No Wish command forwards your agent or uses the Hub HTTP API.
 `)

@@ -136,6 +136,20 @@ func watchBundle(ctx context.Context, bundle model.SSHBundle, rangeSpec string, 
 			return runListenerCommand(ctx, target, command)
 		})
 	}
+	return watchWithDisplay(ctx, bundle.Target.Name, rangeSpec, stdout, openTerminal,
+		func(ctx context.Context, update func([]portRow)) error {
+			if update == nil {
+				return watchPorts(ctx, scan, ranges, target, stdout, stderr, interval)
+			}
+			// The fullscreen watch owns its graph; quit interrupts SSH I/O
+			// at the outer socket, including across jumps.
+			stopAbort := context.AfterFunc(ctx, graph.Abort)
+			defer stopAbort()
+			return watchPortsWithView(ctx, scan, ranges, target, io.Discard, io.Discard, interval, update, &processProbe{bundle: bundle})
+		})
+}
+
+func watchWithDisplay(ctx context.Context, name, rangeSpec string, stdout io.Writer, openTerminal func() (terminal.Session, error), watch func(context.Context, func([]portRow)) error) error {
 	if openTerminal != nil {
 		session, err := openTerminal()
 		if err == nil {
@@ -150,13 +164,7 @@ func watchBundle(ctx context.Context, bundle model.SSHBundle, rangeSpec string, 
 			if session.SupportsANSI() {
 				modeErr = terminal.EnableFullScreenOutput(session)
 				if modeErr == nil {
-					return runFullScreen(ctx, session, stdout, bundle.Target.Name, rangeSpec, func(ctx context.Context, update func([]portRow)) error {
-						// Watch owns this graph exclusively. On quit, close its outer
-						// socket to interrupt SSH startup and channel I/O, even across jumps.
-						stopAbort := context.AfterFunc(ctx, graph.Abort)
-						defer stopAbort()
-						return watchPortsWithView(ctx, scan, ranges, target, io.Discard, io.Discard, interval, update, &processProbe{bundle: bundle})
-					})
+					return runFullScreen(ctx, session, stdout, name, rangeSpec, watch)
 				}
 			}
 			if err := session.Restore(); err != nil {
@@ -164,8 +172,8 @@ func watchBundle(ctx context.Context, bundle model.SSHBundle, rangeSpec string, 
 			}
 		}
 	}
-	fmt.Fprintf(stdout, "port-watch: watching %s on %s; forwards listen on 127.0.0.1\n", rangeSpec, bundle.Target.Name)
-	return watchPorts(ctx, scan, ranges, target, stdout, stderr, interval)
+	fmt.Fprintf(stdout, "port-watch: watching %s on %s; forwards listen on 127.0.0.1\n", rangeSpec, name)
+	return watch(ctx, nil)
 }
 
 // watchPorts owns the changing set of local listeners. The scan callback is
@@ -175,7 +183,13 @@ func watchPorts(ctx context.Context, scan func(context.Context) (map[int]string,
 }
 
 func watchPortsWithView(ctx context.Context, scan func(context.Context) (map[int]string, error), ranges PortRanges, target portDialer, stdout, stderr io.Writer, interval time.Duration, update func([]portRow), probe *processProbe) error {
-	active := make(map[int]*portForward)
+	return reconcilePorts(ctx, scan, ranges, func(port int) (io.Closer, error) {
+		return newPortForward(target, port)
+	}, stdout, stderr, interval, update, probe)
+}
+
+func reconcilePorts(ctx context.Context, scan func(context.Context) (map[int]string, error), ranges PortRanges, open func(int) (io.Closer, error), stdout, stderr io.Writer, interval time.Duration, update func([]portRow), probe *processProbe) error {
+	active := make(map[int]io.Closer)
 	lastFailure := make(map[int]error)
 	var history map[int]portRow
 	if update != nil {
@@ -225,7 +239,7 @@ func watchPortsWithView(ctx context.Context, scan func(context.Context) (map[int
 			if active[port] != nil {
 				continue
 			}
-			forward, err := newPortForward(target, port)
+			forward, err := open(port)
 			if err != nil {
 				if prior := lastFailure[port]; prior == nil || prior.Error() != err.Error() {
 					fmt.Fprintf(stderr, "port-watch: cannot forward localhost:%d: %v\n", port, err)
@@ -346,7 +360,19 @@ func runListenerCommand(ctx context.Context, client *golangssh.Client, command s
 
 var ssProcessTuple = regexp.MustCompile(`\("([^"]*)",pid=[0-9]+,fd=[0-9]+\)`)
 
+// ParseIPv4LoopbackListeners parses IPv4-only ss output. A wildcard IPv4
+// bind includes 127.0.0.1, but a bind to any other specific address does not.
+func ParseIPv4LoopbackListeners(output string, processes bool) (map[int]string, error) {
+	return parseListeners(output, processes, func(host string) bool {
+		return host == "127.0.0.1" || host == "0.0.0.0" || host == "*"
+	})
+}
+
 func parseListeningPorts(output string, processes bool) (map[int]string, error) {
+	return parseListeners(output, processes, nil)
+}
+
+func parseListeners(output string, processes bool, acceptHost func(string) bool) (map[int]string, error) {
 	listeners := make(map[int]string)
 	for lineNumber, line := range strings.Split(output, "\n") {
 		line = strings.TrimSpace(line)
@@ -368,6 +394,9 @@ func parseListeningPorts(output string, processes bool) (map[int]string, error) 
 		port, err := strconv.Atoi(address[separator+1:])
 		if err != nil || port < 1 || port > 65535 {
 			return nil, fmt.Errorf("invalid TCP port in ss row %d: %q", lineNumber+1, address)
+		}
+		if acceptHost != nil && !acceptHost(address[:separator]) {
+			continue
 		}
 		name := listeners[port]
 		if processes && len(fields) > 5 && strings.HasPrefix(fields[5], "users:((") {

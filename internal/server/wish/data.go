@@ -20,12 +20,21 @@ const (
 type dataFunc func(context.Context, *callerConn, string, ssh.Channel, func(int))
 
 func isDataCommand(command string) bool {
-	return command == wishwire.HTTPExec || command == wishwire.DBExec || command == wishwire.ConfigSearchExec || wishwire.IsCopyExec(command)
+	return command == wishwire.HTTPExec || command == wishwire.DBExec || command == wishwire.ConfigSearchExec || wishwire.IsCopyExec(command) ||
+		command == wishwire.PortWatchExec || wishwire.IsPortWatchRelay(command)
 }
 
 func (m *Manager) serveData(ctx context.Context, conn *callerConn, command string, ch ssh.Channel, finish func(int)) {
 	stdout := dataWriter{conn, ch}
 	stderr := dataWriter{conn, ch.Stderr()}
+	switch {
+	case command == wishwire.PortWatchExec:
+		finish(m.servePortWatch(ctx, conn, ch, stdout, stderr))
+		return
+	case wishwire.IsPortWatchRelay(command):
+		servePortWatchRelay(ctx, conn, ch, command, stdout, finish)
+		return
+	}
 	select {
 	case m.dataSlots <- struct{}{}:
 		defer func() { <-m.dataSlots }()
