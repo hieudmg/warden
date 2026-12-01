@@ -24,7 +24,10 @@ const (
 	maxWishPortScanOutput       = 1 << 20
 	wishPortWatchLease          = 3 * wishPortWatchInterval
 	wishPortWatchProcessTimeout = 500 * time.Millisecond
+	wishPortWatchTargetDrain    = 5 * time.Second
 )
+
+var errPortWatchObservationExpired = errors.New("port watch observation expired")
 
 type wishPortWatch struct {
 	control *callerConn
@@ -101,13 +104,17 @@ func (m *Manager) servePortWatch(ctx context.Context, conn *callerConn, stdin io
 	if fields[2][0] == 1 {
 		requests, results, stopProbe = startPortWatchProcesses(watchCtx, bundle)
 	}
-	return w.poll(ranges, stdout, stderr, requests, results)
+	return w.poll(ranges, stdout, stderr, requests, results, func() (map[int]string, error) {
+		return scanWatchPorts(graph, false, wishDataIOTimeout)
+	})
 }
 
-func (w *wishPortWatch) poll(ranges portwatch.PortRanges, stdout, stderr io.Writer, requests chan<- uint64, results <-chan portWatchProcesses) int {
+func (w *wishPortWatch) poll(ranges portwatch.PortRanges, stdout, stderr io.Writer, requests chan<- uint64, results <-chan portWatchProcesses,
+	scan func() (map[int]string, error)) int {
 	var previous map[int]string
 	for generation := uint64(1); ; generation++ {
-		ports, err := scanWatchPorts(w.graph, false, wishDataIOTimeout)
+		observed := time.Now()
+		ports, err := scan()
 		if err != nil {
 			if w.ctx.Err() == nil {
 				fmt.Fprintln(stderr, "wish port-watch: could not inspect target TCP listeners (Linux ss is required)")
@@ -121,11 +128,19 @@ func (w *wishPortWatch) poll(ranges portwatch.PortRanges, stdout, stderr io.Writ
 			}
 			ports[port] = previous[port]
 		}
-		if len(ports) > wishwire.MaxPortWatchPorts {
-			fmt.Fprintln(stderr, "wish port-watch: too many matching target TCP listeners; narrow the ranges")
+		err = w.replaceGrants(ports, observed)
+		if errors.Is(err, errPortWatchObservationExpired) {
+			// An expired result must neither grant a port nor retract a
+			// live stream. Keep polling; old grants age out for new relays.
+			if err := w.awaitNextScan(stdout, nil, observed, generation, &requests, &results); err != nil {
+				return 1
+			}
+			continue
+		}
+		if err != nil {
+			fmt.Fprintf(stderr, "wish port-watch: %v\n", err)
 			return 1
 		}
-		w.replaceGrants(ports)
 		if err := wishwire.WritePortWatchSnapshot(stdout, ports); err != nil {
 			return 1
 		}
@@ -135,14 +150,15 @@ func (w *wishPortWatch) poll(ranges portwatch.PortRanges, stdout, stderr io.Writ
 			default:
 			}
 		}
-		if err := w.awaitNextScan(stdout, ports, generation, &requests, &results); err != nil {
+		if err := w.awaitNextScan(stdout, ports, observed, generation, &requests, &results); err != nil {
 			return 1
 		}
 		previous = ports
 	}
 }
 
-func (w *wishPortWatch) awaitNextScan(stdout io.Writer, ports map[int]string, generation uint64, requests *chan<- uint64, results *<-chan portWatchProcesses) error {
+func (w *wishPortWatch) awaitNextScan(stdout io.Writer, ports map[int]string, observed time.Time, generation uint64,
+	requests *chan<- uint64, results *<-chan portWatchProcesses) error {
 	timer := time.NewTimer(wishPortWatchInterval)
 	defer timer.Stop()
 	for {
@@ -164,8 +180,10 @@ func (w *wishPortWatch) awaitNextScan(stdout io.Writer, ports map[int]string, ge
 			} else {
 				continue
 			}
-			if err := wishwire.WritePortWatchSnapshot(stdout, ports); err != nil {
-				return err
+			if freshPortWatchObservation(observed) {
+				if err := wishwire.WritePortWatchSnapshot(stdout, ports); err != nil {
+					return err
+				}
 			}
 		}
 	}
@@ -197,11 +215,21 @@ func (l *listener) verifiedCallerLocked(c *callerConn) bool {
 	return !l.stopped && registered && c.ctx.Err() == nil && l.keys[c.fingerprint]
 }
 
-func (w *wishPortWatch) replaceGrants(ports map[int]string) {
+func freshPortWatchObservation(started time.Time) bool {
+	return time.Since(started) < wishPortWatchLease
+}
+
+func (w *wishPortWatch) replaceGrants(ports map[int]string, observed time.Time) error {
 	owner := w.control.owner
 	owner.mu.Lock()
 	defer owner.mu.Unlock()
-	w.observed = time.Now()
+	if !freshPortWatchObservation(observed) {
+		return errPortWatchObservationExpired
+	}
+	if len(ports) > wishwire.MaxPortWatchPorts {
+		return errors.New("too many matching target TCP listeners; narrow the ranges")
+	}
+	w.observed = observed
 	for port, grant := range w.grants {
 		if _, stillObserved := ports[port]; !stillObserved {
 			grant.cancel()
@@ -214,6 +242,7 @@ func (w *wishPortWatch) replaceGrants(ports map[int]string) {
 			w.grants[port] = portWatchGrant{ctx, cancel}
 		}
 	}
+	return nil
 }
 
 func (l *listener) acquirePortWatchRelay(conn *callerConn, id wishwire.PortWatchID, port int) (*wishPortWatch, context.Context) {
@@ -222,7 +251,7 @@ func (l *listener) acquirePortWatchRelay(conn *callerConn, id wishwire.PortWatch
 	w := l.portWatches[id]
 	if w == nil || !l.verifiedCallerLocked(conn) || !l.verifiedCallerLocked(w.control) ||
 		conn.fingerprint != w.control.fingerprint || w.ctx.Err() != nil ||
-		time.Since(w.observed) > wishPortWatchLease || w.streams >= wishwire.MaxPortWatchStreams {
+		!freshPortWatchObservation(w.observed) || w.streams >= wishwire.MaxPortWatchStreams {
 		return nil, nil
 	}
 	grant, exists := w.grants[port]
@@ -314,7 +343,7 @@ func (w *wishPortWatch) relay(ctx, grant context.Context, ch ssh.Channel, port i
 	}
 	w.control.owner.mu.Lock()
 	// Opening a channel may have overlapped a slow scan or grant removal.
-	fresh := grant.Err() == nil && time.Since(w.observed) <= wishPortWatchLease
+	fresh := grant.Err() == nil && freshPortWatchObservation(w.observed)
 	w.control.owner.mu.Unlock()
 	if !opened || !fresh || ctx.Err() != nil {
 		return 1, join
@@ -361,8 +390,24 @@ func (w *wishPortWatch) relay(ctx, grant context.Context, ch ssh.Channel, port i
 			return 1, join
 		}
 	}
-	// Full target CLOSE ends the stream after its output drains, even if
-	// the caller is still writing. Directional EOF alone does not.
+	// A target-initiated CLOSE ends the stream once its output drains.
+	// After two directional EOFs, allow the target to finish its TCP pump
+	// and send CLOSE first. Our own CLOSE may abort bytes still queued at
+	// the target's SSH-to-TCP boundary.
+	if targetOpen != nil {
+		timer := time.NewTimer(wishPortWatchTargetDrain)
+		defer timer.Stop()
+		select {
+		case <-targetOpen:
+		case <-ctx.Done():
+			return 1, join
+		case <-timer.C:
+			return 1, join
+		}
+	}
+	if ctx.Err() != nil {
+		return 1, join
+	}
 	return 0, join
 }
 

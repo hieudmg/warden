@@ -22,6 +22,8 @@ import (
 	"warden/internal/wishwire"
 )
 
+const wishPortWatchRelayDrainTimeout = 15 * time.Second
+
 func runWishPortWatch(args []string, stdout, stderr io.Writer, opts config.ClientOptions, mode outputMode) int {
 	const usage = "Usage: warden [-n|-i] wish port-watch <active-SSH-profile> <port-ranges>"
 	if len(args) == 1 && isFlagHelp(args[0]) {
@@ -150,11 +152,23 @@ func relayWishPortWatch(ctx context.Context, native wishSSHCommand, id wishwire.
 		}
 		results <- err
 	}()
-	if err := <-results; err != nil {
+	first := <-results
+	if first != nil {
 		p.cancel()
 		_ = local.Close()
 	}
-	<-results
+	if second := <-results; first == nil && second == nil {
+		// Local pipe EOF does not mean OpenSSH has sent its buffered
+		// input yet. After a target-first half-close, wait for it to
+		// flush late caller bytes before canceling the native process.
+		timer := time.NewTimer(wishPortWatchRelayDrainTimeout)
+		defer timer.Stop()
+		select {
+		case <-p.done:
+		case <-ctx.Done():
+		case <-timer.C:
+		}
+	}
 }
 
 type portWatchProcess struct {

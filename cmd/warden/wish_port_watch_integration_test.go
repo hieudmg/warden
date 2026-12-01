@@ -86,6 +86,45 @@ func TestWishPortWatchNativeConcurrentRelayAndRevocation(t *testing.T) {
 		}
 	}
 
+	for i := range 12 {
+		t.Run(fmt.Sprintf("target half closes first %d", i), func(t *testing.T) {
+			local, err := net.DialTimeout("tcp4", addr, time.Second)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer local.Close()
+			_ = local.SetDeadline(time.Now().Add(3 * time.Second))
+			peer := waitPortWatchApp(t, remote)
+			defer peer.Close()
+
+			if _, err := io.WriteString(peer, "target greeting"); err != nil {
+				t.Fatal(err)
+			}
+			if err := peer.CloseWrite(); err != nil {
+				t.Fatal(err)
+			}
+			// The peer intentionally remains open for reads. Seeing EOF here
+			// must not depend on finishing the caller's write half.
+			if got, err := io.ReadAll(local); err != nil || string(got) != "target greeting" {
+				t.Fatalf("local did not receive target bytes and directional EOF: %q, %v", got, err)
+			}
+			want := bytes.Repeat([]byte{byte(i), 0, 255, 'x'}, 16<<10)
+			if i%2 == 0 {
+				want = []byte("late caller input")
+			}
+			if _, err := local.Write(want); err != nil {
+				t.Fatal(err)
+			}
+			if err := local.(*net.TCPConn).CloseWrite(); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := io.ReadAll(peer); err != nil || !bytes.Equal(got, want) {
+				t.Fatalf("target did not receive caller bytes and EOF after CloseWrite: got %d bytes, want %d, equal=%t, err=%v",
+					len(got), len(want), bytes.Equal(got, want), err)
+			}
+		})
+	}
+
 	// Open both before making either request. Require each request's EOF
 	// before replying, then keep both accepted streams open for revocation.
 	locals := make([]*net.TCPConn, 2)
@@ -188,6 +227,15 @@ func newWishPortWatchApp(t *testing.T, accepted chan<- *net.TCPConn) net.Listene
 // The fixture gives the target a separate port namespace without requiring
 // namespace privileges. Only this exact target loopback address is mapped.
 func wishPortWatchTargetDial(offer ssh.NewChannel, port int, appAddr string) {
+	wishPortWatchTargetDialWithClose(offer, port, appAddr, false)
+}
+
+func wishPortWatchTargetDialWithClose(offer ssh.NewChannel, port int, appAddr string, closeChannelOnEOF bool) {
+	wishPortWatchTargetRelay(offer, port, appAddr, closeChannelOnEOF, nil)
+}
+
+func wishPortWatchTargetRelay(offer ssh.NewChannel, port int, appAddr string, closeChannelOnEOF bool,
+	copyInput func(io.Writer, io.Reader, <-chan struct{}) error) {
 	var request struct {
 		Host       string
 		Port       uint32
@@ -208,21 +256,41 @@ func wishPortWatchTargetDial(offer ssh.NewChannel, port int, appAddr string) {
 	if err != nil {
 		return
 	}
-	defer ch.Close()
+	closed := make(chan struct{})
 	go func() {
 		ssh.DiscardRequests(requests)
-		// SSH CLOSE (not directional EOF) must close the TCP socket.
+		// Full SSH CLOSE aborts pending TCP I/O; directional EOF does not.
 		out.Close()
+		close(closed)
+	}()
+	defer func() {
+		_ = ch.Close()
+		<-closed
 	}()
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		_, _ = io.Copy(out, ch)
+		var err error
+		if copyInput == nil {
+			_, err = io.Copy(out, ch)
+		} else {
+			err = copyInput(out, ch, closed)
+		}
+		if err != nil {
+			_ = out.Close()
+			_ = ch.Close()
+			return
+		}
 		_ = out.(*net.TCPConn).CloseWrite()
 	}()
-	_, _ = io.Copy(ch, out)
-	_ = ch.CloseWrite()
-	_ = ch.Close()
+	_, err = io.Copy(ch, out)
+	if err != nil || closeChannelOnEOF { // Simulate a target-initiated full SSH close.
+		_ = ch.Close()
+	} else {
+		_ = ch.CloseWrite()
+	}
+	// The target sends its orderly SSH CLOSE only after its TCP writer
+	// has delivered the trailing bytes and propagated the TCP FIN.
 	<-done
 }
 

@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -163,10 +164,11 @@ func TestWishPortWatchOwnershipAndObservedLoopbackRefusal(t *testing.T) {
 	app := newWishPortWatchApp(t, remote)
 	const allowed = 3000
 	var targetDials atomic.Int64
+	var fullTargetClose atomic.Bool
 	target := newCLITestSSHServer(t, password, func(s *cliTestSSHServer) {
 		s.directTCPIP = func(ch ssh.NewChannel) {
 			targetDials.Add(1)
-			wishPortWatchTargetDial(ch, allowed, app.Addr().String())
+			wishPortWatchTargetDialWithClose(ch, allowed, app.Addr().String(), fullTargetClose.Load())
 		}
 		wishPortWatchSS(t, s, "LISTEN 0 5 127.0.0.1:3000 0.0.0.0:*\n"+
 			"LISTEN 0 5 127.0.0.2:3001 0.0.0.0:*\n"+
@@ -198,37 +200,38 @@ func TestWishPortWatchOwnershipAndObservedLoopbackRefusal(t *testing.T) {
 		"name": "other", "public_key": string(ssh.MarshalAuthorizedKey(other.PublicKey())),
 	}, http.StatusCreated)
 	owner := dialRawPortWatch(t, j, j.caller)
-	ownerRelay := dialRawPortWatch(t, j, j.caller)
 	otherCaller := dialRawPortWatch(t, j, other)
 	id := openRawPortWatch(t, owner)
 	otherID := openRawPortWatch(t, otherCaller)
 	for _, tc := range []struct {
-		caller  *ssh.Client
+		signer  ssh.Signer
 		command string
 		want    int
 	}{
-		{otherCaller, wishwire.EncodePortWatchRelay(id, allowed), 1},
-		{ownerRelay, wishwire.EncodePortWatchRelay(otherID, allowed), 1},
-		{ownerRelay, wishwire.EncodePortWatchRelay(wishwire.PortWatchID{}, allowed), 1},
-		{ownerRelay, wishwire.EncodePortWatchRelay(id, 3001), 1},
-		{ownerRelay, wishwire.EncodePortWatchRelay(id, 3002), 1},
-		{ownerRelay, wishwire.EncodePortWatchRelay(id, 3003), 1},
-		{ownerRelay, wishwire.EncodePortWatchRelay(id, 3004), 1},
-		{ownerRelay, wishwire.EncodePortWatchRelay(id, allowed) + " 127.0.0.1", 2},
+		{other, wishwire.EncodePortWatchRelay(id, allowed), 1},
+		{j.caller, wishwire.EncodePortWatchRelay(otherID, allowed), 1},
+		{j.caller, wishwire.EncodePortWatchRelay(wishwire.PortWatchID{}, allowed), 1},
+		{j.caller, wishwire.EncodePortWatchRelay(id, 3001), 1},
+		{j.caller, wishwire.EncodePortWatchRelay(id, 3002), 1},
+		{j.caller, wishwire.EncodePortWatchRelay(id, 3003), 1},
+		{j.caller, wishwire.EncodePortWatchRelay(id, 3004), 1},
+		{j.caller, wishwire.EncodePortWatchRelay(id, allowed) + " 127.0.0.1", 2},
 	} {
-		expectRawPortWatchRefusal(t, tc.caller, tc.command, tc.want)
+		relay := dialRawPortWatch(t, j, tc.signer)
+		expectRawPortWatchRefusal(t, relay, tc.command, tc.want)
+		relay.Close()
 	}
 	if targetDials.Load() != 0 {
 		t.Fatalf("refused relays reached the target: %d", targetDials.Load())
 	}
-	if conn, err := ownerRelay.Dial("tcp", "127.0.0.1:3000"); err == nil {
+	if conn, err := owner.Dial("tcp", "127.0.0.1:3000"); err == nil {
 		conn.Close()
 		t.Fatal("Wish accepted a generic forwarding channel")
 	}
 	// Both watches use the same target port independently. Drop only the
 	// first control transport while its relay and the other are active.
-	_, one := rawPortWatchRelay(t, ownerRelay, id)
-	_, two := rawPortWatchRelay(t, otherCaller, otherID)
+	_, one := rawPortWatchRelayAt(t, dialRawPortWatch(t, j, j.caller), id, allowed)
+	_, two := rawPortWatchRelayAt(t, dialRawPortWatch(t, j, other), otherID, allowed)
 	peer1, peer2 := waitPortWatchApp(t, remote), waitPortWatchApp(t, remote)
 	defer peer1.Close()
 	defer peer2.Close()
@@ -253,7 +256,9 @@ func TestWishPortWatchOwnershipAndObservedLoopbackRefusal(t *testing.T) {
 
 	// A target can close entirely without waiting for local EOF. Deliver
 	// its final bytes and finish the relay even with caller stdin open.
-	finished, out := rawPortWatchRelay(t, otherCaller, otherID)
+	fullTargetClose.Store(true)
+	finishedConn := dialRawPortWatch(t, j, other)
+	finished, out := rawPortWatchRelayAt(t, finishedConn, otherID, allowed)
 	peer3 := waitPortWatchApp(t, remote)
 	if _, err := io.WriteString(peer3, "target closed first"); err != nil {
 		peer3.Close()
@@ -265,6 +270,246 @@ func TestWishPortWatchOwnershipAndObservedLoopbackRefusal(t *testing.T) {
 	}
 	if err := finished.Wait(); err != nil {
 		t.Fatalf("target close left the Wish relay running: %v", err)
+	}
+	if sibling, err := finishedConn.NewSession(); err == nil {
+		sibling.Close()
+		t.Fatal("completed relay transport was reused for another session")
+	}
+}
+
+func TestWishPortWatchRelayTransportRejectsMultiplexing(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture uses a POSIX target shell")
+	}
+	const rowA = "LISTEN 0 5 127.0.0.1:3000 0.0.0.0:*"
+	const rowB = "LISTEN 0 5 127.0.0.1:3001 0.0.0.0:*"
+	remote := make(chan *net.TCPConn, 3)
+	app := newWishPortWatchApp(t, remote)
+	const password = "target-only"
+	target := newCLITestSSHServer(t, password, func(s *cliTestSSHServer) {
+		s.directTCPIP = func(ch ssh.NewChannel) {
+			var request struct {
+				Host       string
+				Port       uint32
+				Origin     string
+				OriginPort uint32
+			}
+			if ssh.Unmarshal(ch.ExtraData(), &request) != nil || (request.Port != 3000 && request.Port != 3001) {
+				_ = ch.Reject(ssh.Prohibited, "not fixture loopback")
+				return
+			}
+			wishPortWatchTargetDial(ch, int(request.Port), app.Addr().String())
+		}
+		wishPortWatchSS(t, s, rowA+"\n"+rowB)
+	})
+	j := startWishDataJourney(t, func(s *store.Store, home string) {
+		addWishCPTarget(t, s, "watched", target, password)
+		writeWishCPTargetPins(t, home, target)
+	})
+	control := dialRawPortWatch(t, j, j.caller)
+	id, watch, ports := startRawPortWatch(t, control, "3000-3001")
+	if len(ports) != 2 {
+		t.Fatalf("first watch grants = %v", ports)
+	}
+	otherID, otherWatch, ports := startRawPortWatch(t, control, "3001")
+	if len(ports) != 1 {
+		t.Fatalf("sibling watch grants = %v", ports)
+	}
+
+	// A session opened alongside control channels cannot turn this shared
+	// connection into one that a disappearing relay is allowed to close.
+	multiplexed, err := control.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer multiplexed.Close()
+	if err := multiplexed.Start(wishwire.EncodePortWatchRelay(id, 3000)); err == nil {
+		t.Fatal("relay exec admitted on a shared control transport")
+	}
+
+	removedConn := dialRawPortWatch(t, j, j.caller)
+	_, removed := rawPortWatchRelayAt(t, removedConn, id, 3000)
+	removedPeer := waitPortWatchApp(t, remote)
+	defer removedPeer.Close()
+	if sibling, err := removedConn.NewSession(); err == nil {
+		sibling.Close()
+		t.Fatal("dedicated relay transport accepted a sibling session")
+	}
+	keptConn := dialRawPortWatch(t, j, j.caller)
+	_, kept := rawPortWatchRelayAt(t, keptConn, id, 3001)
+	keptPeer := waitPortWatchApp(t, remote)
+	defer keptPeer.Close()
+
+	setWishPortWatchRows(t, target, rowB)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		ports, err := wishwire.ReadPortWatchSnapshot(watch)
+		if err != nil {
+			t.Fatalf("watch stopped on port disappearance: %v", err)
+		}
+		if _, exists := ports[3000]; !exists {
+			if _, exists := ports[3001]; !exists {
+				t.Fatal("watch lost unaffected port")
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("disappearance was not observed")
+		}
+	}
+	if _, err := removed.Read(make([]byte, 1)); err != io.EOF {
+		t.Fatalf("removed relay still open: %v", err)
+	}
+	if _, err := removedPeer.Read(make([]byte, 1)); err != io.EOF {
+		t.Fatalf("removed target stream still open: %v", err)
+	}
+	if ports, err := wishwire.ReadPortWatchSnapshot(otherWatch); err != nil || len(ports) != 1 {
+		t.Fatalf("sibling watch lost control: %v, %v", ports, err)
+	}
+	if _, err := io.WriteString(keptPeer, "kept"); err != nil {
+		t.Fatal(err)
+	}
+	if got := readRawPortWatch(t, kept, 4); got != "kept" {
+		t.Fatalf("unaffected existing relay returned %q", got)
+	}
+	_, newRelay := rawPortWatchRelayAt(t, dialRawPortWatch(t, j, j.caller), otherID, 3001)
+	newPeer := waitPortWatchApp(t, remote)
+	defer newPeer.Close()
+	if _, err := io.WriteString(newPeer, "new"); err != nil {
+		t.Fatal(err)
+	}
+	if got := readRawPortWatch(t, newRelay, 3); got != "new" {
+		t.Fatalf("unaffected new relay returned %q", got)
+	}
+}
+
+func TestWishPortWatchRelayDrainLifecycle(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture uses a POSIX target shell")
+	}
+	const port = 3000
+	const password = "target-only"
+	body := []byte("late caller input")
+	type targetDrain struct {
+		staged chan []byte
+		flush  chan struct{}
+		closed chan struct{}
+	}
+	drains := make(chan targetDrain, 1)
+	remote := make(chan *net.TCPConn, 1)
+	app := newWishPortWatchApp(t, remote)
+	target := newCLITestSSHServer(t, password, func(s *cliTestSSHServer) {
+		s.directTCPIP = func(ch ssh.NewChannel) {
+			var drain targetDrain
+			select {
+			case drain = <-drains:
+			default:
+				_ = ch.Reject(ssh.Prohibited, "no drain fixture")
+				return
+			}
+			defer close(drain.closed)
+			wishPortWatchTargetRelay(ch, port, app.Addr().String(), false, func(dst io.Writer, src io.Reader, closed <-chan struct{}) error {
+				// Receive all SSH data and EOF, but don't flush the
+				// final bytes to the TCP app until the test releases us.
+				b, err := io.ReadAll(io.LimitReader(src, int64(len(body)+1)))
+				if err != nil {
+					return err
+				}
+				drain.staged <- b
+				select {
+				case <-drain.flush:
+					_, err := dst.Write(b)
+					return err
+				case <-closed:
+					return net.ErrClosed
+				}
+			})
+		}
+		wishPortWatchSS(t, s, fmt.Sprintf("LISTEN 0 5 127.0.0.1:%d 0.0.0.0:*", port))
+	})
+	j := startWishDataJourney(t, func(s *store.Store, home string) {
+		addWishCPTarget(t, s, "watched", target, password)
+		writeWishCPTargetPins(t, home, target)
+	})
+	standby, _ := wishTestKey(t)
+	requestWishSettings(t, http.MethodPost, j.url+"/keys", map[string]any{
+		"name": "standby", "public_key": string(ssh.MarshalAuthorizedKey(standby.PublicKey())),
+	}, http.StatusCreated)
+	id := openRawPortWatch(t, dialRawPortWatch(t, j, j.caller))
+	for _, name := range []string{"clean", "timeout", "revoked"} {
+		t.Run(name, func(t *testing.T) {
+			drain := targetDrain{make(chan []byte, 1), make(chan struct{}), make(chan struct{})}
+			drains <- drain
+			session, input, output := startRawPortWatchRelay(t, dialRawPortWatch(t, j, j.caller), id, port)
+			peer := waitPortWatchApp(t, remote)
+			defer peer.Close()
+			if _, err := io.WriteString(peer, "target greeting"); err != nil {
+				t.Fatal(err)
+			}
+			if err := peer.CloseWrite(); err != nil {
+				t.Fatal(err)
+			}
+			if b, err := io.ReadAll(output); err != nil || string(b) != "target greeting" {
+				t.Fatalf("did not see the target half-close: %q, %v", b, err)
+			}
+			if _, err := input.Write(body); err != nil {
+				t.Fatal(err)
+			}
+			if err := input.Close(); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case b := <-drain.staged:
+				if !bytes.Equal(b, body) {
+					t.Fatalf("target SSH input before drain = %q", b)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("target did not see SSH EOF")
+			}
+
+			if name != "clean" {
+				deadline := 7 * time.Second
+				if name == "revoked" {
+					fp := ssh.FingerprintSHA256(j.caller.PublicKey())
+					requestWishSettings(t, http.MethodDelete, j.url+"/keys?fingerprint="+url.QueryEscape(fp), nil, http.StatusOK)
+					deadline = 2 * time.Second
+				}
+				select {
+				case <-drain.closed:
+				case <-time.After(deadline):
+					t.Fatalf("%s did not abort the pending target drain", name)
+				}
+				if b, err := io.ReadAll(peer); err != nil || len(b) != 0 {
+					t.Fatalf("%s stream delivered pending input: %q, %v", name, b, err)
+				}
+				err := session.Wait()
+				if err == nil {
+					t.Fatalf("%s stream reported success", name)
+				}
+				if name == "timeout" {
+					var exit *ssh.ExitError
+					if !errors.As(err, &exit) || exit.ExitStatus() != 1 {
+						t.Fatalf("drain timeout did not report failure on the live caller connection: %v", err)
+					}
+				}
+				return
+			}
+
+			// The drain is gated on this side of the SSH EOF. The Hub
+			// must not send SSH CLOSE while the target still owns bytes.
+			select {
+			case <-drain.closed:
+				t.Fatal("Wish closed the target channel before the TCP tail could drain")
+			case <-time.After(200 * time.Millisecond):
+			}
+			close(drain.flush)
+			if b, err := io.ReadAll(peer); err != nil || !bytes.Equal(b, body) {
+				t.Fatalf("target TCP tail = %q, %v; want %q", b, err, body)
+			}
+			if err := session.Wait(); err != nil {
+				t.Fatalf("orderly drain didn't complete: %v", err)
+			}
+		})
 	}
 }
 
@@ -289,12 +534,21 @@ func dialRawPortWatch(t *testing.T, j wishDataJourney, signer ssh.Signer) *ssh.C
 
 func openRawPortWatch(t *testing.T, caller *ssh.Client) wishwire.PortWatchID {
 	t.Helper()
+	id, _, ports := startRawPortWatch(t, caller, "3000-3003")
+	if _, ok := ports[3000]; !ok || len(ports) != 1 {
+		t.Fatalf("grants = %v", ports)
+	}
+	return id
+}
+
+func startRawPortWatch(t *testing.T, caller *ssh.Client, ranges string) (wishwire.PortWatchID, io.Reader, map[int]string) {
+	t.Helper()
 	s, err := caller.NewSession()
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.Close() })
-	s.Stdin = wishwire.Fields([]byte("watched"), []byte("3000-3003"), []byte{0})
+	s.Stdin = wishwire.Fields([]byte("watched"), []byte(ranges), []byte{0})
 	stdout, err := s.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -309,10 +563,10 @@ func openRawPortWatch(t *testing.T, caller *ssh.Client) wishwire.PortWatchID {
 	}
 	copy(id[:], data)
 	ports, err := wishwire.ReadPortWatchSnapshot(stdout)
-	if _, ok := ports[3000]; err != nil || !ok || len(ports) != 1 {
-		t.Fatalf("grants = %v, %v", ports, err)
+	if err != nil {
+		t.Fatalf("read initial grants: %v", err)
 	}
-	return id
+	return id, stdout, ports
 }
 
 func expectRawPortWatchRefusal(t *testing.T, caller *ssh.Client, command string, want int) {
@@ -329,28 +583,34 @@ func expectRawPortWatchRefusal(t *testing.T, caller *ssh.Client, command string,
 	}
 }
 
-func rawPortWatchRelay(t *testing.T, caller *ssh.Client, id wishwire.PortWatchID) (*ssh.Session, io.Reader) {
+func rawPortWatchRelayAt(t *testing.T, caller *ssh.Client, id wishwire.PortWatchID, port int) (*ssh.Session, io.Reader) {
+	t.Helper()
+	s, _, out := startRawPortWatchRelay(t, caller, id, port)
+	return s, out
+}
+
+func startRawPortWatchRelay(t *testing.T, caller *ssh.Client, id wishwire.PortWatchID, port int) (*ssh.Session, io.WriteCloser, io.Reader) {
 	t.Helper()
 	s, err := caller.NewSession()
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.Close() })
-	// Keep both directions open until the tests deliberately disconnect.
-	in, hold := io.Pipe()
-	t.Cleanup(func() { hold.Close(); in.Close() })
-	s.Stdin = in
+	in, err := s.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
 	out, err := s.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Start(wishwire.EncodePortWatchRelay(id, 3000)); err != nil {
+	if err := s.Start(wishwire.EncodePortWatchRelay(id, port)); err != nil {
 		t.Fatal(err)
 	}
 	if got := readRawPortWatch(t, out, 1); !bytes.Equal([]byte(got), []byte{wishwire.PortWatchRelayReady}) {
 		t.Fatalf("relay did not grant access: %x", got)
 	}
-	return s, out
+	return s, in, out
 }
 
 func readRawPortWatch(t *testing.T, r io.Reader, n int) string {

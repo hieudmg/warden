@@ -119,12 +119,14 @@ transfer can leave files that rsync had already copied or replaced.
 Hub-observed IPv4 loopback or IPv4 wildcard TCP listeners in the caller's
 explicit ranges are eligible. Each relay uses native OpenSSH without a PTY,
 and requires a live watch ID, the same verified enrolled key, and a fresh
-port grant. The Hub chooses the fixed destination `127.0.0.1:PORT` on the
-target. The protocol does not accept a host, command, tunnel, or alternate
-destination, and does not expose general SSH forwarding. A grant is based on
-a recent scan, not an assertion of service identity; a different service
-can start on the same port between scans. The caller's local listener is
-loopback-only but does not authenticate other processes on that machine.
+port grant. A relay needs a fresh SSH transport reserved for its only session,
+so cancellation cannot close a sibling session. The Hub chooses the fixed
+destination `127.0.0.1:PORT` on the target. The protocol does not accept a
+host, command, tunnel, or alternate destination, and does not expose general
+SSH forwarding. A grant is based on a recent scan (the lease starts when
+discovery begins), not an assertion of service identity: a different service
+can start on the same port between scans. The caller's loopback listener
+does not authenticate other processes on that machine.
 
 Watches do not share target SSH connections. Limits are eight watches per
 Hub, 256 matching ports per watch, and 32 concurrent relay streams per
