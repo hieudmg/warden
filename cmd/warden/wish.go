@@ -66,8 +66,11 @@ func runXSSH(args []string, stdout, stderr io.Writer, opts config.ClientOptions,
 -n cannot be used with xssh. Omit the connection to open a picker of active
 profiles. The picker returns after the target shell exits; Escape or Ctrl-C
 exits the picker. On Linux servers only, xssh can prompt to approve unknown
-target and jump keys in the Hub's ~/.warden-wish/approved_hosts; it never
-writes the administrator's known_hosts. Changed or revoked keys are rejected.
+target and jump keys in the Hub's ~/.warden-wish/approved_hosts. If only a
+Warden-managed raw key disagrees, "Replace saved key" requires typing the
+full new SHA256 fingerprint after verifying it through a trusted channel.
+This changes shared Hub trust; approving the wrong key can expose a stored SSH password.
+Manual known_hosts policy still applies and that file is never written.
 Use ssh for one-shot jobs; xssh is not a headless command runner.
 `)
 		printWishSetup(stdout)

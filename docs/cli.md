@@ -153,11 +153,24 @@ On Linux servers, the first time `xssh` sees an unknown target or jump
 key, compare the displayed SHA256 fingerprint to a trusted source before
 answering `yes` or typing that fingerprint. The Hub saves the exact pin in
 the service account's `~/.warden-wish/approved_hosts` before authenticating
-to that hop. Wish SSH commands, `cp`, `port-watch`, and `db`
-tunnels read those pins and the administrator's `~/.ssh/known_hosts`;
-Wish never updates the administrator's file. Changed,
-revoked, conflicting, declined, or unstorable keys are not accepted.
-Non-Linux server builds require verified manual pins.
+to that hop.
+
+If a target or jump presents a different raw key and only the Warden-managed
+pin disagrees, Linux `xssh` offers **Replace saved key** during setup. Check
+the exact endpoint and verify the new SHA256 fingerprint with the
+administrator through a trusted channel. Type the full new fingerprint
+(`yes` does not work), or press Ctrl-C to cancel. Canceling, entering the wrong
+fingerprint, or timing out before approval leaves the old pin in place. If
+another approval replaced the pin first, reconnect and verify the current
+fingerprints. Replacement changes shared Hub trust for that endpoint.
+Approving the wrong key can expose a stored SSH password to the wrong host.
+
+Wish SSH commands, `cp`, `port-watch`, and `db` tunnels read both the managed
+pins and the administrator's `~/.ssh/known_hosts`. Wish never updates the
+administrator's file or overrides its mismatch, revocation, or invalid or
+unreadable policy. No prompts or pin writes happen on rekey or in
+noninteractive commands. Host certificates still require manual trust and
+cannot be rotated by `xssh`. Non-Linux server builds use only manual trust.
 
 Usage errors return 2; Warden configuration and startup errors return 1.
 OpenSSH uses 255 for its own connection or authentication errors,

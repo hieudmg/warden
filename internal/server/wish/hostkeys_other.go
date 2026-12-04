@@ -14,6 +14,6 @@ const approveHostPins = false
 
 func (hostTrust) readApprovedPins(context.Context) (approvedHostPins, error) { return nil, nil }
 
-func (hostTrust) saveApprovedPin(context.Context, string, net.Addr, ssh.PublicKey, func(*os.File) error) error {
+func (hostTrust) updateApprovedPin(context.Context, string, net.Addr, ssh.PublicKey, ssh.PublicKey, func(*os.File) error) error {
 	return errHostKeyStore
 }

@@ -68,6 +68,8 @@ func (m *Manager) shellOnProfileWithTimeout(ctx context.Context, profile string,
 			msg = errHostKeyStore.Error()
 		case errors.Is(err, errHostKeyDeclined):
 			msg = errHostKeyDeclined.Error()
+		case errors.Is(err, errStaleHostKeyApproval):
+			msg = errStaleHostKeyApproval.Error()
 		case errors.As(err, &changed):
 			msg = "host key has changed; refusing to connect"
 		case errors.As(err, &revoked):
@@ -109,24 +111,33 @@ func interactiveHostVerifier(sessionCtx, setupCtx context.Context, terminal *she
 			// rekey checks remain bound to the caller's lifetime.
 			verifyCtx = sessionCtx
 		}
-		err := trust.verify(verifyCtx, host, remote, key)
+		oldKey, err := trust.check(verifyCtx, host, remote, key)
 		if err == nil {
 			verified.Store(host, struct{}{})
 			return nil
-		}
-		if !errors.Is(err, errUnknownHost) {
-			return err
 		}
 		// Re-keying a connected hop must never take input from the
 		// next hop's prompt or an already running shell.
 		if !approveHostPins || seen || setupCtx.Err() != nil {
 			return err
 		}
-		if err := promptHostKey(setupCtx, terminal, host, key); err != nil {
-			return err
-		}
-		if err := trust.saveApprovedPin(setupCtx, host, remote, key, (*os.File).Sync); err != nil {
-			return err
+		if oldKey != nil {
+			if err := promptHostKeyReplacement(setupCtx, terminal, host, oldKey, key); err != nil {
+				return err
+			}
+			if err := trust.updateApprovedPin(setupCtx, host, remote, oldKey, key, (*os.File).Sync); err != nil {
+				return err
+			}
+		} else {
+			if !errors.Is(err, errUnknownHost) {
+				return err
+			}
+			if err := promptHostKey(setupCtx, terminal, host, key); err != nil {
+				return err
+			}
+			if err := trust.saveApprovedPin(setupCtx, host, remote, key, (*os.File).Sync); err != nil {
+				return err
+			}
 		}
 		if err := trust.verify(setupCtx, host, remote, key); err != nil {
 			return err

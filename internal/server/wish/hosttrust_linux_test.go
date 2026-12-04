@@ -1,6 +1,7 @@
 package wish
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -124,6 +125,35 @@ func TestWishHostTrustRejectsPresentUnusableManualFiles(t *testing.T) {
 	}
 }
 
+func TestInteractiveHostVerifierDoesNotRotateOnRekey(t *testing.T) {
+	trust := testHostTrust(t)
+	saved, _ := wishTestSigner(t)
+	changed, _ := wishTestSigner(t)
+	path := filepath.Join(trust.approvedDir, approvedPinName)
+	initial := approvedFixture(saved.PublicKey())
+	writeTrustFixture(t, path, initial)
+	remote := &net.TCPAddr{Port: 2222}
+	setup, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	verify := interactiveHostVerifier(t.Context(), setup, nil, trust)
+	if err := verify(sharedWishHost, remote, saved.PublicKey()); err != nil {
+		t.Fatal(err)
+	}
+	checkRekey := func() {
+		t.Helper()
+		var mismatch *knownhosts.KeyError
+		if err := verify(sharedWishHost, remote, changed.PublicKey()); !errors.As(err, &mismatch) {
+			t.Fatalf("changed host key was not reported on rekey: %v", err)
+		}
+	}
+	checkRekey() // The preceding jump may rekey while the next hop is being set up.
+	cancel()
+	checkRekey()
+	if got, err := os.ReadFile(path); err != nil || string(got) != initial {
+		t.Fatalf("rekey altered trust: %q, %v", got, err)
+	}
+}
+
 func TestWishHostTrustPreservesManualHostCertificates(t *testing.T) {
 	signed, _ := wishTestSigner(t)
 	ca, _ := wishTestSigner(t)
@@ -155,7 +185,8 @@ func TestWishHostTrustPreservesManualHostCertificates(t *testing.T) {
 			if tc.approved != "" {
 				writeTrustFixture(t, filepath.Join(trust.approvedDir, "approved_hosts"), tc.approved)
 			}
-			err := trust.verify(t.Context(), sharedWishHost, &net.TCPAddr{Port: 2222}, cert)
+			verify := interactiveHostVerifier(t.Context(), t.Context(), nil, trust)
+			err := verify(sharedWishHost, &net.TCPAddr{Port: 2222}, cert)
 			if (err == nil) != tc.want || errors.Is(err, errUnknownHost) {
 				t.Fatalf("verify = %v, want accepted=%v and no prompt", err, tc.want)
 			}

@@ -3,7 +3,6 @@ package wish
 import (
 	"bytes"
 	"context"
-	"fmt"
 	"io"
 	"net"
 	"os"
@@ -112,14 +111,41 @@ func TestShellBlockedHostKeyPromptEndsOnTimeoutOrRevocation(t *testing.T) {
 	if !approveHostPins {
 		t.Skip("interactive host-key approval is Linux-only")
 	}
-	for _, revoke := range []bool{false, true} {
-		t.Run(fmt.Sprintf("revoke=%v", revoke), func(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		revoke, rotating bool
+	}{
+		{name: "first-use setup deadline"},
+		{name: "first-use caller revocation", revoke: true},
+		{name: "rotation setup deadline", rotating: true},
+		{name: "rotation caller revocation", rotating: true, revoke: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			target, _, auth := testShellTarget(t, func(ssh.Channel) {})
 			m := testShellManager(t, target, nil)
+			home := os.Getenv("HOME")
+			manual := filepath.Join(home, ".ssh", "known_hosts")
+			approved := filepath.Join(home, ".warden-wish", "approved_hosts")
+			var before []byte
+			if tc.rotating {
+				if err := os.Chmod(home, 0700); err != nil {
+					t.Fatal(err)
+				}
+				old, _ := wishTestSigner(t)
+				trust := newHostTrust(manual)
+				if err := trust.saveApprovedPin(t.Context(), target, &net.TCPAddr{Port: 2222}, old.PublicKey(), (*os.File).Sync); err != nil {
+					t.Fatal(err)
+				}
+				var err error
+				before, err = os.ReadFile(approved)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
 			promptWrite := make(chan struct{})
 			workerDone := make(chan struct{})
 			timeout := 500 * time.Millisecond
-			if revoke {
+			if tc.revoke {
 				timeout = 10 * time.Second
 			}
 			l, caller, signer := testShellListener(t, func(ctx context.Context, profile string, terminal *shellTerminal) int {
@@ -151,7 +177,7 @@ func TestShellBlockedHostKeyPromptEndsOnTimeoutOrRevocation(t *testing.T) {
 			case <-time.After(5 * time.Second):
 				t.Fatal("prompt write never reached the exhausted SSH channel")
 			}
-			if revoke {
+			if tc.revoke {
 				l.revoke(ssh.FingerprintSHA256(signer.PublicKey()))
 			}
 			select {
@@ -162,13 +188,16 @@ func TestShellBlockedHostKeyPromptEndsOnTimeoutOrRevocation(t *testing.T) {
 			if auth.Load() != 0 {
 				t.Fatal("authentication reached the unapproved target")
 			}
-			for _, path := range []string{
-				filepath.Join(os.Getenv("HOME"), ".warden-wish", "approved_hosts"),
-				filepath.Join(os.Getenv("HOME"), ".ssh", "known_hosts"),
-			} {
-				if _, err := os.Lstat(path); !os.IsNotExist(err) {
-					t.Fatalf("unapproved pin written at %s: %v", path, err)
+			if _, err := os.Lstat(manual); !os.IsNotExist(err) {
+				t.Fatalf("manual trust modified: %v", err)
+			}
+			got, err := os.ReadFile(approved)
+			if tc.rotating {
+				if err != nil || !bytes.Equal(got, before) {
+					t.Fatalf("aborted rotation changed the old pin: %q, %v", got, err)
 				}
+			} else if !os.IsNotExist(err) {
+				t.Fatalf("unapproved pin written at %s: %v", approved, err)
 			}
 		})
 	}

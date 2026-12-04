@@ -356,6 +356,130 @@ func TestWishXSSHNativePTY(t *testing.T) {
 		t.Fatalf("manual veto changed Warden pins: %q, %v", got, err)
 	}
 
+	if !t.Run("rotate managed target and jump pins", func(t *testing.T) {
+		readFile := func(path string) []byte {
+			t.Helper()
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return data
+		}
+		writeManual := func(data []byte) {
+			t.Helper()
+			if err := os.WriteFile(manual, data, 0640); err != nil {
+				t.Fatal(err)
+			}
+		}
+		expectPrompt := func(p *wishNativePTY, endpoint string, old, next ssh.Signer) {
+			t.Helper()
+			p.await(t, "Replace saved key")
+			for _, want := range []string{strconv.Quote(endpoint),
+				"Old fingerprint: " + ssh.FingerprintSHA256(old.PublicKey()),
+				"New fingerprint: " + ssh.FingerprintSHA256(next.PublicKey()),
+				"trusted channel", "stored SSH password", "full new fingerprint"} {
+				p.await(t, want)
+			}
+		}
+		rotate := func(profile string) *wishNativePTY {
+			return startWishNativePTY(t, command("xssh", profile))
+		}
+		winner := otherKey
+		stale, _ := wishTestKey(t)
+		target.setHostKey(winner)
+		beforeAuth := target.auth.Load()
+		if out, err := strict("shell-profile"); err == nil || strings.Contains(out, "Replace saved key") {
+			t.Fatalf("strict command offered or used rotation: %q, %v", out, err)
+		}
+		for _, veto := range [][]byte{
+			wishKnownHost(target.addr, key),
+			[]byte("@revoked " + string(wishKnownHost(target.addr, winner))),
+			[]byte("invalid known_hosts record\n"),
+		} {
+			writeManual(veto)
+			blocked := rotate("shell-profile")
+			blocked.wait(t, 1)
+			if strings.Contains(blocked.output(), "Replace saved key") || !bytes.Equal(readFile(manual), veto) {
+				t.Fatalf("manual trust veto was not respected: %s", blocked.output())
+			}
+		}
+		writeManual(withMismatch)
+		for _, answer := range []string{"yes\r", ssh.FingerprintSHA256(stale.PublicKey()) + "\r", "\x03"} {
+			declined := rotate("shell-profile")
+			expectPrompt(declined, target.addr, key, winner)
+			declined.send(t, answer)
+			declined.wait(t, 1)
+		}
+		vetoed := rotate("shell-profile")
+		expectPrompt(vetoed, target.addr, key, winner)
+		revocation := []byte("@revoked " + string(wishKnownHost(target.addr, winner)))
+		writeManual(revocation)
+		vetoed.send(t, ssh.FingerprintSHA256(winner.PublicKey())+"\r")
+		vetoed.wait(t, 1)
+		if !strings.Contains(vetoed.output(), "host key is revoked") || !bytes.Equal(readFile(manual), revocation) {
+			t.Fatalf("manual policy added during approval was not respected: %s", vetoed.output())
+		}
+		writeManual(withMismatch)
+		if target.auth.Load() != beforeAuth || !bytes.Equal(readFile(approved), beforeRefusal) {
+			t.Fatal("strict, vetoed, or declined rotation authenticated or changed trust")
+		}
+
+		target.setHostKey(stale)
+		losing := rotate("shell-profile")
+		expectPrompt(losing, target.addr, key, stale)
+		target.setHostKey(winner)
+		winning := rotate("shell-profile")
+		expectPrompt(winning, target.addr, key, winner)
+		if target.auth.Load() != beforeAuth || !bytes.Equal(readFile(approved), beforeRefusal) {
+			t.Fatal("rotation authenticated or changed trust before approval")
+		}
+		winning.send(t, ssh.FingerprintSHA256(winner.PublicKey())+"\r")
+		winning.await(t, "fixture-shell> ")
+		winning.send(t, "exit\r")
+		winning.wait(t, 0)
+		afterWin, afterAuth := readFile(approved), target.auth.Load()
+		if afterAuth <= beforeAuth || target.unpinned.Load() {
+			t.Fatal("replacement was not published before target authentication")
+		}
+		pinRecord := func(addr string, key ssh.Signer) []byte {
+			return []byte("\n" + base64.RawURLEncoding.EncodeToString([]byte(addr)) + " " +
+				base64.StdEncoding.EncodeToString(key.PublicKey().Marshal()) + "\n")
+		}
+		if want := bytes.Replace(beforeRefusal, pinRecord(target.addr, key), pinRecord(target.addr, winner), 1); !bytes.Equal(afterWin, want) {
+			t.Fatal("rotation did not replace only the exact target pin")
+		}
+		losing.send(t, ssh.FingerprintSHA256(stale.PublicKey())+"\r")
+		losing.await(t, "saved host key changed during approval; reconnect to verify the current fingerprints")
+		losing.wait(t, 1)
+		if target.auth.Load() != afterAuth || !bytes.Equal(readFile(approved), afterWin) {
+			t.Fatal("stale approval authenticated or overwrote a concurrent replacement")
+		}
+		if out, err := strict("shell-profile"); err != nil || out != "strict fixture reached target\n" {
+			t.Fatalf("strict command did not reuse rotated pin: %q, %v", out, err)
+		}
+
+		manualJump := append(bytes.Clone(withMismatch), wishKnownHost(jump.addr, key)...)
+		writeManual(manualJump)
+		jump.setHostKey(key)
+		beforeJumpAuth := jump.auth.Load()
+		via := rotate("via-jump")
+		expectPrompt(via, jump.addr, otherKey, key)
+		if jump.auth.Load() != beforeJumpAuth || !bytes.Equal(readFile(approved), afterWin) {
+			t.Fatal("jump rotation authenticated or changed trust before approval")
+		}
+		via.send(t, ssh.FingerprintSHA256(key.PublicKey())+"\r\n")
+		via.await(t, "fixture-shell> ")
+		via.send(t, "exit\r")
+		via.wait(t, 0)
+		wantPins := bytes.Replace(afterWin, pinRecord(jump.addr, otherKey), pinRecord(jump.addr, key), 1)
+		if jump.auth.Load() <= beforeJumpAuth || jump.unpinned.Load() || target.unpinned.Load() ||
+			!bytes.Equal(readFile(manual), manualJump) || !bytes.Equal(readFile(approved), wantPins) {
+			t.Fatal("jump rotation did not preserve manual trust and publish the pin before authentication")
+		}
+	}) {
+		return
+	}
+
 	// A bare session shell must remain rejected even after a PTY request.
 	cl := dialWishCaller(t, addr, wishKey, caller)
 	defer cl.Close()
@@ -392,7 +516,8 @@ func TestWishXSSHNativePTY(t *testing.T) {
 		t.Fatal("revocation left target shell running")
 	}
 	if logBytes, err := os.ReadFile(log); err != nil || bytes.Contains(logBytes, []byte(wishFixturePassword)) ||
-		bytes.Contains(logBytes, []byte("target-sleep-started")) || bytes.Contains(logBytes, []byte("yes/no/[fingerprint]")) {
+		bytes.Contains(logBytes, []byte("target-sleep-started")) || bytes.Contains(logBytes, []byte("yes/no/[fingerprint]")) ||
+		bytes.Contains(logBytes, []byte("Replace saved key")) {
 		t.Fatalf("server log exposed session data or could not be read: %v", err)
 	}
 }
@@ -497,6 +622,7 @@ type wishPTYTarget struct {
 	resize                           chan pty.Winsize
 	auth, active, shells, unexpected atomic.Int32
 	unpinned                         atomic.Bool
+	hostKey                          atomic.Pointer[ssh.Signer]
 	connections                      sync.Map // net.Conn -> struct{}
 }
 
@@ -508,6 +634,23 @@ func newWishPTYTarget(t *testing.T, key ssh.Signer, approved, jumpTarget string)
 	}
 	t.Cleanup(func() { ln.Close() })
 	target := &wishPTYTarget{addr: ln.Addr().String(), dir: t.TempDir(), resize: make(chan pty.Winsize, 8)}
+	target.setHostKey(key)
+	go func() {
+		for {
+			raw, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			key := *target.hostKey.Load()
+			go target.serve(raw, target.config(key, approved), jumpTarget)
+		}
+	}()
+	return target
+}
+
+func (t *wishPTYTarget) setHostKey(key ssh.Signer) { t.hostKey.Store(&key) }
+
+func (target *wishPTYTarget) config(key ssh.Signer, approved string) *ssh.ServerConfig {
 	config := &ssh.ServerConfig{
 		AuthLogCallback: func(ssh.ConnMetadata, string, error) {
 			target.auth.Add(1)
@@ -526,16 +669,7 @@ func newWishPTYTarget(t *testing.T, key ssh.Signer, approved, jumpTarget string)
 		},
 	}
 	config.AddHostKey(key)
-	go func() {
-		for {
-			raw, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			go target.serve(raw, config, jumpTarget)
-		}
-	}()
-	return target
+	return config
 }
 
 func (t *wishPTYTarget) disconnect() {
