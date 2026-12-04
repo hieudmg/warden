@@ -157,15 +157,26 @@ match the certified key. A revocation is not an approval.
 On Linux, `xssh` can offer an authenticated caller approval of an
 **unknown** target or jump key. Verify the fingerprint out of band before
 accepting: approving an attacker's key can expose stored credentials to
-that host. Manual verified pins avoid first-use risk. The Hub writes the
-accepted exact endpoint and key **before** SSH authentication to that hop.
-`ssh` and `db` never prompt or write pins.
+that host. Manually verified pins avoid first-use risk.
+
+During Linux `xssh` setup, if only a Warden-managed raw pin disagrees, any
+authenticated caller allowed to use `xssh` for the selected profile may
+replace that target or jump pin. There is no separate administrator role
+for this action. `xssh` shows the exact endpoint and both SHA256 fingerprints
+and requires the complete new fingerprint, not `yes`. Verify it out of band:
+accepting the wrong key changes shared Hub trust for that endpoint and can
+expose a saved SSH password to the wrong host. Manual trust can veto a
+replacement, and there is no interactive certificate rotation. The Hub
+rechecks effective trust **before** SSH authentication to that hop. Rekeys
+and noninteractive commands never prompt or write pins.
 
 The Warden directory is service-account-owned (0700); the approval file
 and stable `approved_hosts.lock` sidecar are also service-account-owned
 (0600). Wish rejects unsafe aliases and refuses to overwrite a file that
-does not match its managed format. It rechecks trust under lock, then writes
-and syncs a private file on the same filesystem before atomic publication.
+does not match its managed format. Under the lock, Warden rechecks manual
+trust and requires the saved key to still match the one shown to the caller
+before replacing it. It writes and syncs a private file on the same filesystem,
+then checks manual trust again before atomically publishing the update.
 A failed write or sync does not expose the pin to strict readers. A crash
 can still lose the newest rename before it reaches disk. Do not edit or
 replace the Warden-managed file or lock while serving; the sidecar

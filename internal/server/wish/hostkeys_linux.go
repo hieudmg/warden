@@ -2,7 +2,6 @@ package wish
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -47,7 +46,9 @@ func (trust hostTrust) readApprovedPins(ctx context.Context) (approvedHostPins, 
 	return store.readSnapshot(ctx, parseApprovedPins)
 }
 
-func (trust hostTrust) saveApprovedPin(ctx context.Context, host string, remote net.Addr, key ssh.PublicKey, syncFile func(*os.File) error) error {
+// A nil expectedOld enrolls an unknown key; otherwise only the pin the
+// caller was shown can be replaced.
+func (trust hostTrust) updateApprovedPin(ctx context.Context, host string, remote net.Addr, expectedOld, key ssh.PublicKey, syncFile func(*os.File) error) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -80,11 +81,20 @@ func (trust hostTrust) saveApprovedPin(ctx context.Context, host string, remote 
 	if err != nil {
 		return errHostKeyStore
 	}
-	if err := trust.verifyHostKey(pins, host, remote, key); !errors.Is(err, errUnknownHost) {
-		if err != nil {
-			return err
+	if expectedOld == nil {
+		if _, err := trust.checkHostKey(pins, host, remote, key); !errors.Is(err, errUnknownHost) {
+			if err != nil {
+				return err
+			}
+			return ctx.Err()
 		}
-		return ctx.Err()
+	} else {
+		if manual := checkManualHostKey(trust.manualFile, host, remote, key); manual != nil && !errors.Is(manual, errUnknownHost) {
+			return manual
+		}
+		if pin := pins[host]; pin == nil || !sameHostKey(pin, expectedOld) {
+			return errStaleHostKeyApproval
+		}
 	}
 	pins[host] = key
 	stageName := ".approved-hosts-" + rand.Text()
@@ -104,9 +114,7 @@ func (trust hostTrust) saveApprovedPin(ctx context.Context, host string, remote 
 	}
 	staged, err := parseApprovedPins(stage)
 	var stageInfo unix.Stat_t
-	if err != nil || !maps.EqualFunc(staged, pins, func(a, b ssh.PublicKey) bool {
-		return bytes.Equal(a.Marshal(), b.Marshal())
-	}) || unix.Fstat(int(stage.Fd()), &stageInfo) != nil {
+	if err != nil || !maps.EqualFunc(staged, pins, sameHostKey) || unix.Fstat(int(stage.Fd()), &stageInfo) != nil {
 		return errHostKeyStore
 	}
 	if err := stage.Close(); err != nil {
@@ -121,7 +129,9 @@ func (trust hostTrust) saveApprovedPin(ctx context.Context, host string, remote 
 		if err != nil {
 			return err
 		}
-		return ctx.Err()
+		if expectedOld == nil {
+			return ctx.Err()
+		}
 	}
 	if !store.currentDir() || !samePinFile(store.dir, approvedPinLock, lockInfo) ||
 		!samePinFile(store.dir, approvedPinName, original) || !samePinFile(store.dir, stageName, &stageInfo) {

@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/knownhosts"
@@ -17,6 +18,7 @@ import (
 var errUnknownHost = errors.New("unknown host key")
 var errHostKeyDeclined = errors.New("host key not accepted")
 var errHostKeyStore = errors.New("could not read or save the server's target host trust")
+var errStaleHostKeyApproval = errors.New("saved host key changed during approval; reconnect to verify the current fingerprints")
 
 type hostTrust struct {
 	manualFile  string
@@ -32,35 +34,57 @@ func newHostTrust(manualFile string) hostTrust {
 }
 
 func (trust hostTrust) verify(ctx context.Context, host string, remote net.Addr, key ssh.PublicKey) error {
-	pins, err := trust.readApprovedPins(ctx)
-	if canceled := ctx.Err(); canceled != nil {
-		return canceled
-	}
-	if err != nil {
-		return errHostKeyStore
-	}
-	return trust.verifyHostKey(pins, host, remote, key)
+	_, err := trust.check(ctx, host, remote, key)
+	return err
 }
 
-// These are independent constraints, not a union of trusted keys. An
-// unknown host in one source does not veto the other; a disagreement does.
-func (trust hostTrust) verifyHostKey(pins approvedHostPins, host string, remote net.Addr, key ssh.PublicKey) error {
+func (trust hostTrust) check(ctx context.Context, host string, remote net.Addr, key ssh.PublicKey) (ssh.PublicKey, error) {
+	pins, err := trust.readApprovedPins(ctx)
+	if canceled := ctx.Err(); canceled != nil {
+		return nil, canceled
+	}
+	if err != nil {
+		return nil, errHostKeyStore
+	}
+	oldKey, err := trust.checkHostKey(pins, host, remote, key)
+	if canceled := ctx.Err(); canceled != nil {
+		return nil, canceled
+	}
+	return oldKey, err
+}
+
+// Manual trust and approved pins constrain trust independently. Only a raw
+// key blocked solely by a managed pin returns a candidate for replacement.
+func (trust hostTrust) checkHostKey(pins approvedHostPins, host string, remote net.Addr, key ssh.PublicKey) (ssh.PublicKey, error) {
 	manual := checkManualHostKey(trust.manualFile, host, remote, key)
 	if manual != nil && !errors.Is(manual, errUnknownHost) {
-		return manual
+		return nil, manual
 	}
 	pin := pins[host]
 	if pin == nil {
-		return manual
+		return nil, manual
 	}
-	if cert, ok := key.(*ssh.Certificate); ok {
+	cert, certified := key.(*ssh.Certificate)
+	if certified {
 		// A pin constrains the certified key but never authorizes a CA.
 		key = cert.Key
 	}
-	if !bytes.Equal(pin.Marshal(), key.Marshal()) {
-		return &knownhosts.KeyError{Want: []knownhosts.KnownKey{{Key: pin}}}
+	if !sameHostKey(pin, key) {
+		mismatch := &knownhosts.KeyError{Want: []knownhosts.KnownKey{{Key: pin}}}
+		if !certified {
+			return pin, mismatch
+		}
+		return nil, mismatch
 	}
-	return nil
+	return nil, nil
+}
+
+func sameHostKey(a, b ssh.PublicKey) bool {
+	return bytes.Equal(a.Marshal(), b.Marshal())
+}
+
+func (trust hostTrust) saveApprovedPin(ctx context.Context, host string, remote net.Addr, key ssh.PublicKey, syncFile func(*os.File) error) error {
+	return trust.updateApprovedPin(ctx, host, remote, nil, key, syncFile)
 }
 
 type approvedHostPins map[string]ssh.PublicKey
@@ -103,6 +127,24 @@ func promptHostKey(ctx context.Context, terminal *shellTerminal, host string, ke
 		knownhosts.Normalize(host), key.Type(), fp); err != nil {
 		return err
 	}
+	return confirmHostKey(ctx, terminal, fp, true)
+}
+
+func promptHostKeyReplacement(ctx context.Context, terminal *shellTerminal, host string, oldKey, newKey ssh.PublicKey) error {
+	fp := ssh.FingerprintSHA256(newKey)
+	if _, err := fmt.Fprintf(terminal.ch,
+		"The saved host key for %s has changed.\r\n"+
+			"Old fingerprint: %s\r\nNew fingerprint: %s\r\n"+
+			"WARNING: Verify the new fingerprint through a trusted channel before continuing.\r\n"+
+			"Replacing this key changes shared Hub trust and could expose a stored SSH password to the wrong host.\r\n"+
+			"Replace saved key: type the full new fingerprint (Ctrl-C to cancel): ",
+		strconv.QuoteToASCII(host), ssh.FingerprintSHA256(oldKey), fp); err != nil {
+		return err
+	}
+	return confirmHostKey(ctx, terminal, fp, false)
+}
+
+func confirmHostKey(ctx context.Context, terminal *shellTerminal, fingerprint string, allowYes bool) error {
 	var answer []byte
 	var b [1]byte
 	for len(answer) <= 256 {
@@ -118,7 +160,7 @@ func promptHostKey(ctx context.Context, terminal *shellTerminal, host string, ke
 			if _, err := io.WriteString(terminal.ch, "\r\n"); err != nil {
 				return err
 			}
-			if string(answer) == "yes" || string(answer) == fp {
+			if string(answer) == fingerprint || (allowYes && string(answer) == "yes") {
 				return ctx.Err()
 			}
 			return errHostKeyDeclined

@@ -79,10 +79,10 @@ func TestWishApprovedPinsStrictVerificationSpanningAtomicRename(t *testing.T) {
 	if err != nil {
 		t.Fatalf("safe atomic approval interrupted a strict read: %v", err)
 	}
-	if err := trust.verifyHostKey(pins, sharedWishHost, remote, common.PublicKey()); err != nil {
+	if _, err := trust.checkHostKey(pins, sharedWishHost, remote, common.PublicKey()); err != nil {
 		t.Fatalf("common pin must remain usable after replacement: %v", err)
 	}
-	if err := trust.verifyHostKey(pins, otherHost, remote, added.PublicKey()); err != nil {
+	if _, err := trust.checkHostKey(pins, otherHost, remote, added.PublicKey()); err != nil {
 		t.Fatalf("strict reader did not use the replacement: %v", err)
 	}
 }
@@ -268,6 +268,51 @@ func TestWishApprovedPinsRechecksManualRevocationBeforePublication(t *testing.T)
 	}
 	if _, err := os.Stat(filepath.Join(trust.approvedDir, approvedPinName)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("revoked pin was published: %v", err)
+	}
+}
+
+func TestWishApprovedPinRotationPreservesOldPinOnPublicationFailure(t *testing.T) {
+	for _, failure := range []string{"manual revocation", "sync failure", "cancellation"} {
+		t.Run(failure, func(t *testing.T) {
+			trust := testHostTrust(t)
+			old, _ := wishTestSigner(t)
+			next, _ := wishTestSigner(t)
+			remote := &net.TCPAddr{Port: 2222}
+			manual := knownhosts.Line([]string{sharedWishHost}, next.PublicKey()) + "\n"
+			path := filepath.Join(trust.approvedDir, approvedPinName)
+			initial := approvedFixture(old.PublicKey())
+			writeTrustFixture(t, path, initial)
+			writeTrustFixture(t, trust.manualFile, manual)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var staged bool
+			err := trust.updateApprovedPin(ctx, sharedWishHost, remote, old.PublicKey(), next.PublicKey(), func(f *os.File) error {
+				staged = true
+				switch failure {
+				case "manual revocation":
+					writeTrustFixture(t, trust.manualFile, "@revoked "+manual)
+				case "sync failure":
+					return errors.New("injected sync failure")
+				case "cancellation":
+					cancel()
+				}
+				return f.Sync()
+			})
+			var revoked *knownhosts.RevokedError
+			switch {
+			case !staged:
+				t.Fatal("rotation did not reach staging:", err)
+			case failure == "manual revocation" && !errors.As(err, &revoked):
+				t.Fatal("rotation ignored newly added revocation:", err)
+			case failure == "sync failure" && !errors.Is(err, errHostKeyStore):
+				t.Fatal("rotation ignored a sync failure:", err)
+			case failure == "cancellation" && !errors.Is(err, context.Canceled):
+				t.Fatal("rotation ignored cancellation:", err)
+			}
+			if got, err := os.ReadFile(path); err != nil || string(got) != initial {
+				t.Fatalf("failed rotation changed the old pin: %q, %v", got, err)
+			}
+		})
 	}
 }
 

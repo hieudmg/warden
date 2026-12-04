@@ -158,7 +158,8 @@ func TestWishXSSHHelpDescribesPickerAndTargetTrustOffline(t *testing.T) {
 	}
 	for _, want := range []string{
 		"warden xssh [connection]", "interactive terminal", "target, not the Hub",
-		"Escape or Ctrl-C", "target and jump keys",
+		"Escape or Ctrl-C", "target and jump keys", "Replace saved key",
+		"full new SHA256 fingerprint", "trusted channel", "stored SSH password",
 	} {
 		if !strings.Contains(stdout.String(), want) {
 			t.Errorf("Wish xssh help missing %q: %s", want, &stdout)
